@@ -1,3 +1,28 @@
+## Session: 2026-08-16 — Currency Converter Tab + Tab Reorder
+
+**Focus**: Add a Currency Converter tab (two "Name (Country)" dropdowns, live rates), then reorder tabs alphabetically with Dashboard pinned first.
+
+### What changed (and why)
+- **New Currency Converter tab** — Amount field, From/To dropdowns over ~31 major currencies ("Pound (England)" style), a swap button, and a live result. Rates come from the free/keyless Frankfurter API, cached in a new `currency_rates` table with an offline fallback, and a new generic `preferences` key/value table remembers the last-used From/To/amount across restarts (first use of that mechanism, written reusable).
+- **Real bug found only by hitting the live API**: Frankfurter's documented `api.frankfurter.app` host now redirects to `api.frankfurter.dev/v1`, and Cloudflare 403s the default Python `urllib` User-Agent as a bot signature. Fixed by calling the new host with a real User-Agent.
+- **Full `/audit` pass** (security-review + code-review + project risk checklist, required by `new-feature`'s checklist for money math + external data) found and fixed 9 issues: a QThread-teardown gap missing `prices.py`'s unbounded-wait fallback (real crash-on-quit risk on a hung DNS lookup); `refresh()` wrongly triggering a network fetch and not reloading preferences after a DB restore; zero-decimal-currency display (JPY/KRW/ISK); a cache-write failure freezing the UI mid-fetch; a stale saved currency falling back to the wrong default; a double-fire swap; and preferences writes opening 3 DB connections instead of 1.
+- **Tab reorder** — alphabetical with Dashboard pinned first (Dashboard, Bills, Charts, Currency Converter, Debt Snowball, Expenses, Goals, Income, Payments, Stock Tips, Stocks). Caught and fixed one test (`test_views_smoke.py`'s `EXPECTED_TABS`) that pinned the old order.
+
+### Decisions
+- `refresh()` kept strictly DB-local (no network) to match the Stocks/Stock Tips contract — only initial construction and the explicit "Refresh Rates" button trigger a live fetch.
+- `currency_rates`/`preferences` both excluded from `_CORE_TABLES` so older backups without either table still restore and gain them on the next `init_db()`.
+- The tab reorder skipped the `/interview` ceremony as a simple, unambiguous request, per that skill's own exception for well-scoped trivial changes.
+
+### Issues / surprises
+- The Frankfurter host redirect + Cloudflare User-Agent block (above) — not documented anywhere, only found by actually driving the live API during `qt-smoke`/`qt-visual-verify`.
+
+### Next session
+- No app-facing next steps opened this session — see `project-state.md`'s Next Steps (natalie-laptop rebuild, Charts GUI eyeball, non-Linux hardware verification, multi-user partitioning) for what's actually open.
+
+**Commits**: `0cb13c4..3968f5e` (2 commits)
+
+---
+
 ## Session: 2026-08-03 — Bills Month/Year Filter + Goal Gating, Windows CI Fix, qt-visual-verify Skill
 
 **Focus**: User asked how the Goals `start_date` feature worked, noticed a future-dated Goal's bill showing on the Bills tab immediately, and asked whether that was a `start_date` bug or a bigger gap.
