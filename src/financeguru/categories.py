@@ -5,7 +5,9 @@ This list is the *seed* for the user-managed ``categories`` table: on startup
 loop there), so a fresh database starts with this set and users grow it from the
 Manage Categories dialog. The bill/expense pickers and the charts read the live
 list from ``repositories.categories``; the reporting aggregation imports the
-special constants below. Editing this list only affects newly-seeded databases.
+special constants below. A name added here is also backfilled into existing
+databases at their next launch (a category the user already made with that name
+is left alone), and a seeded name the user deletes is re-added at the next launch.
 """
 
 # Order is the seeded display order; user-added categories append after these.
@@ -18,6 +20,7 @@ CATEGORIES = [
     "Health",
     "Entertainment",
     "Pets",
+    "Online Shopping",
     "Savings",
     "Other",
 ]
