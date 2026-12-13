@@ -4,6 +4,35 @@ _Older entries are in [session-summary-archive.md](session-summary-archive.md)._
 
 ---
 
+## Session: 2026-12-13 — natalie-laptop Dark-Mode Regression: Root Cause + Fix PRs, and an Online Shopping Category
+
+**Focus**: Find out why FinanceGuru lost dark mode on natalie-laptop (via the Claude agent on that machine, reachable through herdr), then fix it. A mid-session request added a new expense category.
+
+### What changed (and why)
+- **Nothing landed on `main`; three PRs are open, CI-green and unmerged.** Dark mode turned out not to be an app feature: it works only when the system's `qt6ct` Qt theme plugin loads. FinanceGuru's own pinned nixpkgs shipped Qt 6.11.0 while the system moved to Qt 6.12.0 (2026-11-14 lock), and Qt refuses a theme plugin built for a newer minor — so the app silently rendered light. Reproduced on gaming with PySide6's `QPluginLoader`.
+- **FinanceGuru #5** switches `flake.nix` to the default `python3`; **NixOS #232** makes the `financeguru` input follow the system nixpkgs and locks it to #5's head. Together the NixOS-built package loads the plugin and renders dark; 344 tests and the Xvfb launch check pass on Qt 6.12; all 5 hosts deep-eval clean.
+- **FinanceGuru #6** seeds an "Online Shopping" category before Savings/Other (no migration; the per-launch `INSERT OR IGNORE` backfills existing databases), plus tests for the backfill ordering and for a user-made duplicate. 346 tests.
+- Answered a side question on what a Rust rewrite would cost (measured: ~7.3k lines src + ~5k tests; GUI toolkit and the Yahoo Finance fetch are the expensive parts; it would not have fixed this bug).
+
+### Decisions
+- Make the input `follow` the system nixpkgs instead of only bumping FinanceGuru's lock — a bump holds only until the next Qt minor. That required the default `python3`: against the current nixpkgs `python312` is not cached (91 derivations incl. scipy/matplotlib).
+- Lock NixOS to #5's head rather than `main` (the old locked commit still uses `python312`); FinanceGuru merges with merge commits, so the commit stays reachable.
+- Did not route around the natalie-laptop agent's expired login by typing into the machine's shell pane; recorded the gap as unverified instead.
+
+### Issues / surprises
+- **The natalie-laptop agent was logged out** ("Login reached its time limit"), so the on-device check never ran. Root cause is confirmed on gaming (same Qt, same lock, same modules), not on natalie-laptop itself.
+- Slips caught and fixed before shipping: a shell helper mangled a commit message (soft-reset my own unpushed commit and redid it); a hand-written lock entry got `"narHash": "undefined"` (the hash is the top-level `hash` of `nix flake prefetch`, caught by evaluating through the flake); two parallel probes raced on one script file and gave an invalid "after" result (rerun sequentially). Qt's plugin-debug env vars print nothing in nixpkgs' Qt; `QPluginLoader.errorString()` shows the rejection.
+
+### Next session
+- Merge #5, then NixOS #232 (and #6), rebuild gaming/natalie-laptop (the user's own `nh os boot` + reboot), then `nix flake update financeguru` in the NixOS repo to pick up #6; confirm dark mode on natalie-laptop after renewing its herdr agent's `/login`.
+- Refresh state files after the merges; fix `CLAUDE.md`'s stale "Python: 3.12".
+
+**Commits**: none on `main` since `b28faef`. PR heads: FinanceGuru `4f708a6` (#5), `b89e1eb` (#6); NixOS `ed86096` (#232).
+
+Secret-scan: clean (project `secret-scan` skill: working tree + 132 commits, `.gitignore` covers `*.db`/`*.sqlite*`; the new untracked `project-state-decisions-archive.md` checked separately for key/token/hash patterns, no hits).
+
+---
+
 ## Session: 2026-09-09 — Coordinate, Review & Merge PR #4
 
 **Focus**: Kick off the "we never did a final code audit" request via the `manager` agent, then independently verify and merge its result rather than trusting it blind.
@@ -117,31 +146,6 @@ _Older entries are in [session-summary-archive.md](session-summary-archive.md)._
 - No app-facing next steps opened this session — see `project-state.md`'s Next Steps (natalie-laptop rebuild, Charts GUI eyeball, non-Linux hardware verification, multi-user partitioning) for what's actually open.
 
 **Commits**: `4e06c47` (1 commit)
-
----
-
-## Session: 2026-08-16 — Currency Converter Tab + Tab Reorder
-
-**Focus**: Add a Currency Converter tab (two "Name (Country)" dropdowns, live rates), then reorder tabs alphabetically with Dashboard pinned first.
-
-### What changed (and why)
-- **New Currency Converter tab** — Amount field, From/To dropdowns over ~31 major currencies ("Pound (England)" style), a swap button, and a live result. Rates come from the free/keyless Frankfurter API, cached in a new `currency_rates` table with an offline fallback, and a new generic `preferences` key/value table remembers the last-used From/To/amount across restarts (first use of that mechanism, written reusable).
-- **Real bug found only by hitting the live API**: Frankfurter's documented `api.frankfurter.app` host now redirects to `api.frankfurter.dev/v1`, and Cloudflare 403s the default Python `urllib` User-Agent as a bot signature. Fixed by calling the new host with a real User-Agent.
-- **Full `/audit` pass** (security-review + code-review + project risk checklist, required by `new-feature`'s checklist for money math + external data) found and fixed 9 issues: a QThread-teardown gap missing `prices.py`'s unbounded-wait fallback (real crash-on-quit risk on a hung DNS lookup); `refresh()` wrongly triggering a network fetch and not reloading preferences after a DB restore; zero-decimal-currency display (JPY/KRW/ISK); a cache-write failure freezing the UI mid-fetch; a stale saved currency falling back to the wrong default; a double-fire swap; and preferences writes opening 3 DB connections instead of 1.
-- **Tab reorder** — alphabetical with Dashboard pinned first (Dashboard, Bills, Charts, Currency Converter, Debt Snowball, Expenses, Goals, Income, Payments, Stock Tips, Stocks). Caught and fixed one test (`test_views_smoke.py`'s `EXPECTED_TABS`) that pinned the old order.
-
-### Decisions
-- `refresh()` kept strictly DB-local (no network) to match the Stocks/Stock Tips contract — only initial construction and the explicit "Refresh Rates" button trigger a live fetch.
-- `currency_rates`/`preferences` both excluded from `_CORE_TABLES` so older backups without either table still restore and gain them on the next `init_db()`.
-- The tab reorder skipped the `/interview` ceremony as a simple, unambiguous request, per that skill's own exception for well-scoped trivial changes.
-
-### Issues / surprises
-- The Frankfurter host redirect + Cloudflare User-Agent block (above) — not documented anywhere, only found by actually driving the live API during `qt-smoke`/`qt-visual-verify`.
-
-### Next session
-- No app-facing next steps opened this session — see `project-state.md`'s Next Steps (natalie-laptop rebuild, Charts GUI eyeball, non-Linux hardware verification, multi-user partitioning) for what's actually open.
-
-**Commits**: `0cb13c4..3968f5e` (2 commits)
 
 ---
 

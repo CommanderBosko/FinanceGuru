@@ -4,7 +4,7 @@ A personal finance desktop application for two users (bosko and natty). Tracks r
 
 ## Current Status
 
-Active development — twelve tabs fully implemented, ordered alphabetically with Dashboard pinned first (Dashboard, Bills, Charts, Currency Converter, Debt Snowball, Expenses, Goals, Income, Notes, Payments, Stock Tips, Stocks). All features are functional and persisted to SQLite. Every table across the app supports **click-to-sort headers**, and a **global month selector** in a toolbar above the tabs (new 2026-09-03) drives Bills, Payments, Expenses, Income, Goals, Notes, and the Charts pie chart from one always-visible picker, replacing what used to be seven separate per-tab dropdowns. The new **Notes** tab (also 2026-09-03) holds freeform journal entries filed under a calendar month, each optionally linked to a Bill or Goal with a clickable cross-tab jump. Income records each paycheck as a dated entry rather than a recurring day-of-month, and Goals track a start date so the required monthly contribution is fixed at creation time. The **Currency Converter** tab converts between ~31 major world currencies at live rates from the free Frankfurter API, cached locally with an offline fallback. The Charts tab includes a **net-worth trend chart** drawn from the daily snapshots the app has been recording since 2026-07-02, rendered gap-honestly (no interpolation across days the app didn't run). The app records that snapshot and takes an automatic rotating backup at every launch. The app also ships beyond NixOS — a **Flatpak** build and native **Windows/macOS** builds (via PyInstaller) are produced on every push through CI (see Installation below); nothing beyond GitHub's hosted runners has verified the Windows/macOS/Flatpak builds yet, so treat those as CI-verified, not hardware-verified. The flake's outputs are generated for both `x86_64-linux` and `aarch64-linux`. The app is installed as a NixOS system package on the `gaming` and `natalie-laptop` hosts and launches from the system app menu with a custom icon. A 344-test pytest suite covers the repositories, models, the `db`/`snowball`/`budget`/`prices`/`rates`/`reporting`/`categories`/`snapshots`/`notes` modules, the dashboard's overdue-bill rules, sortable-table row-identity behavior, offscreen smoke tests of every view, behavioral tests of the filter/gating/cross-tab-navigation views, and OS-path parity for the cross-platform builds. A full-diff code review is now standard practice before merging a cross-cutting feature PR — the Notes/global-selector PR found and fixed one real cross-tab staleness bug pre-merge (9 lower-priority findings deferred), and a follow-up audit PR closing most of that backlog was itself caught by a second review before merge, fixing a re-entrancy bug the audit's own fix had introduced.
+Active development — twelve tabs fully implemented, ordered alphabetically with Dashboard pinned first (Dashboard, Bills, Charts, Currency Converter, Debt Snowball, Expenses, Goals, Income, Notes, Payments, Stock Tips, Stocks). Everything is persisted to SQLite; every table has click-to-sort headers, and a global month selector above the tabs drives the month-aware tabs. The app ships as a Nix flake (installed as a system package on the `gaming` and `natalie-laptop` hosts), a **Flatpak**, and native **Windows/macOS** builds, all built on every push by CI — nothing beyond GitHub's hosted runners has verified the Flatpak/Windows/macOS builds, so treat those as CI-verified, not hardware-verified. A 344-test pytest suite runs offscreen in CI. Two pull requests are open and not yet merged: a fix for the app rendering light under a system `qt6ct` theme on NixOS hosts, and a new "Online Shopping" expense category. See [project-state.md](project-state.md) for current detail and [session-summary.md](session-summary.md) for the narrative log.
 
 ## Features
 
@@ -193,6 +193,12 @@ packaging/
 
 ## Recent Changes
 
+**2026-12-13 — Dark-Mode Regression Diagnosed; Fix and a New Category Pending Merge (PRs #5, #6)**
+
+- No change has landed on `main` yet. A report that the app lost dark mode on a NixOS laptop was traced to a Qt version skew: on a host that themes Qt through the system `qt6ct` plugin, the app's own Qt (6.11, from the nixpkgs pinned in the host flake) refuses to load a plugin built for the system's newer Qt (6.12) and silently falls back to the light palette. The app has no dark-mode code of its own, so nothing in the app's behaviour was wrong.
+- **PR #5** (open, CI green): `flake.nix` uses the default `python3` instead of `python312`, so a host flake can make this input follow the system nixpkgs — keeping the app's Qt equal to the system's — without compiling scipy/matplotlib locally. Verified against the system nixpkgs: 344 tests and the Xvfb launch check pass, and the system theme plugin loads (dark palette).
+- **PR #6** (open, CI green): new **Online Shopping** expense category, seeded ahead of Savings/Other; existing databases pick it up at next launch (no migration). 346 tests.
+
 **2026-09-08/09 — Final Audit of the Notes/Global-Selector Follow-ups (Internal), Merged as PR #4**
 
 - Internal only, no new user-facing features: the `manager` agent ran a full audit against the two highest-value items from the Notes-tab/global-month-selector follow-up backlog (see prior entry) and fixed both — a Goal and its auto-created Bill are now written atomically (add, edit, and delete all go through one transaction, not two), and the global month picker now updates immediately after adding/editing/deleting in a month-aware tab instead of waiting for the next tab switch. Two smaller fixes: a delete-warning gap when removing a Bill that funds a Goal (previously silent), and a truthy-check correctness fix in Goals. The other 6 backlog items were reviewed and confirmed still acceptable as-is; see Roadmap.
@@ -203,63 +209,6 @@ packaging/
 - **New Notes tab** — freeform journal entries filed under a calendar month, optionally linked to a single Bill or Goal with a clickable cross-tab jump to the linked item's own relevant month. Deleting a linked Bill/Goal offers to delete its notes too.
 - **Global month selector** — one toolbar picker above the tabs now drives Bills, Payments, Expenses, Income, Goals, Notes, and the Charts pie chart, replacing what used to be seven separate per-tab dropdowns; each tab still applies its own filtering rule behind a shared `select_month`/`select_all`/`month_keys` contract.
 - A pre-merge full-diff code review on the whole PR caught and fixed a real bug where following a note's cross-month link left other tabs showing a stale month next to the toolbar, plus a pre-existing gap where a Goal's mirrored-bill-linked notes weren't counted or deleted by the Goals delete-cascade prompt. 9 lower-priority findings from that same review were deliberately deferred as a follow-up backlog (see Roadmap). Suite 240 → 328 tests, all green.
-
-**2026-08-31 — Skill-Library Maintenance (Internal)**
-
-- Internal only, no user-facing changes: the `manager` agent ran a full `/improve-system` pass (skill-upgrade, skill-suggestion, agent-suggestion, claude-rules, skill-audit, fewer-permission-prompts) and landed it as PR #2. Fixed a real bug in the `qt-visual-verify` skill's documented headless-screenshot command (it was silently rendering on-screen instead of offscreen), plus two smaller skill-audit findings (a data-mutating decision in `db-migration` now requires explicit confirmation; a doc/script duplication in `secret-scan` removed). Suite unchanged at 240 tests.
-
-**2026-08-16 — Currency Converter Tab + Tab Reorder**
-
-- **New Currency Converter tab** — convert between ~31 major world currencies ("Name (Country)" format), with live rates from the free Frankfurter API, a local cache with an offline fallback, and last-used From/To/amount remembered across restarts.
-- **Tabs reordered alphabetically, Dashboard pinned first** — Dashboard, Bills, Charts, Currency Converter, Debt Snowball, Expenses, Goals, Income, Payments, Stock Tips, Stocks.
-- An `/audit` pass fixed 9 issues, including a QThread-teardown crash risk on quit and `refresh()` not correctly reloading state after a DB restore. Suite 210 → 240 tests, all green.
-
-**2026-08-03 — Bills Month/Year Filter, Windows CI Fix, qt-visual-verify Skill**
-
-- **Bills tab gained a month/year filter** (matching Payments/Income), and a Goal's auto-created bill now stays hidden until its start date is reached, fixing a bug where future-dated goals showed up on Bills immediately.
-- **Fixed a Windows-only crash** in CSV export (`os.O_NOFOLLOW` doesn't exist on that platform) — caught by real Windows CI, not local testing.
-- Internal: added the `qt-visual-verify` project skill (screenshot-based visual verification) and committed the repo's own `.gitignore` rule for `.claude/settings.local.json`. Suite 201 → 210 tests, all green.
-
-**2026-08-02 — Month Filters, Sortable Headers, Income Redesign, Goals Start Date, Audit Fixes**
-
-- **Month/year dropdown filters** — Payments and Expenses both moved from a "This month only" checkbox to a shared dropdown (`views/_month_filter.py`) spanning "All" plus every month back to the earliest record.
-- **Sortable table headers everywhere** — every data table now supports click-to-sort with ascending/descending toggle, with correct numeric/date ordering rather than alphabetical. Fixed a latent bug along the way: row selection now reads each row's identity off the table item itself rather than a table-position index, since the latter silently breaks once sorting can reorder rows.
-- **Income is now a dated paycheck log** — after briefly consolidating to a single recurring pay-day, Income switched to a real `pay_date` per entry (matching Payments/Expenses) so it could get the same month/year dropdown and support irregular income. The upgrade migration clears pre-existing income rows, since they predate real dates.
-- **Goals track a start date** — the required monthly contribution is now fixed when a goal is created or edited (`start_date → target_date`) instead of recalculating against today's date every time the app is opened.
-- **Audit pass fixed 3 real bugs**: a crash risk where the row context menu's refresh action could destroy an in-flight background fetch thread on Stocks/Stock Tips; a Salary "All-time" view showing a nonsensical budget figure; and category renames not updating existing bills/expenses that used the old name. Suite 180 → 201 tests, all green.
-
-**2026-07-26 — Cross-Platform Packaging: Flatpak + Windows + macOS**
-
-- **Flatpak** — a manifest built on `io.qt.PySide.BaseApp`/`org.kde.Platform`, verified with a real local `flatpak-builder` build → export → bundle → install → launch, plus a CI job that builds and launches it under Xvfb on every push.
-- **Windows and macOS** — a single PyInstaller spec (branched on `sys.platform`) builds and headlessly smoke-launches native packages for both, entirely on GitHub's hosted runners since no Windows/Mac hardware exists locally. See Installation above for the expected SmartScreen/Gatekeeper first-run steps on an unsigned build.
-- **Database location is now OS-appropriate** everywhere, resolved via `platformdirs` (Linux path unchanged, so existing installs aren't affected).
-- Three bugs surfaced only by watching the real CI runs (never reproducible locally): missing `flatpak-builder`/`pytest` installs on the runner, a deprecated Flatpak Action needing a maintained replacement, and a Windows path-resolution test that needed rewriting against the real `LOCALAPPDATA` rather than an env-var override. Suite 160 → 163 tests, all green.
-
-**2026-07-26 — Skill-Library Maintenance (Internal)**
-
-- Internal only, no user-facing changes: added a new `watch-ci` Claude-skill to babysit GitHub Actions runs after a push, and fixed 4 issues (2 real bugs, 2 structural) found by an immediate audit of all 9 project-local skills.
-
-**2026-07-23 — Skill-Library Maintenance (Internal)**
-
-- Internal only, no user-facing changes: shipped two new project-local Claude-skills (`codebase-improvement-sweep`, `mechanical-sweep-refactor`) and ran a `skill-audit` sweep across all 7 project-local skills, fixing a stale doc, adding missing argument docs, and extracting two scripts.
-- The skills' own smoke tests did close one real gap: a test now covers the debt-snowball simulator's `capped=True` path (a debt whose minimum payment can never outpace its interest), and a mechanical sweep modernized `Optional[X]` type hints to `X | None` across all data models. Suite 159 → 160 tests, all green.
-
-**2026-07-16 — Net-Worth Trend Chart, Expenses Filters, Multi-System Flake**
-
-- **Net-worth trend chart shipped** — the Charts tab now has Spending / Net Worth sub-tabs; the new view draws the accrued daily snapshots on a date axis, breaking the line wherever adjacent snapshots are more than 7 days apart and dotting every point, so days the app never ran show as honest gaps rather than interpolation.
-- **Expenses tab filters** — "This month only" checkbox and live search, matching the Payments tab.
-- **Multi-system flake** — packages/checks/devShells are generated for `x86_64-linux` and `aarch64-linux` via a `forAllSystems` helper; derivations unchanged.
-- **Consistent money formatting** — all amounts now route through a single `money()` formatter (`$1,234.56`); the Expenses tab had drifted to a separator-less format.
-- Suite 151 → 159 tests, all green; `nix flake check` (build + tests + real packaged-app launch) passes; CI confirmed green on the GitHub runner.
-
-**2026-07-07 (evening) — CI Regression Guard for Packaged-App Startup**
-
-- **Added a `nix flake check` check that launches the packaged app for real** (`checks.qt-launch` in `flake.nix`), under `xvfb-run` with `QT_QPA_PLATFORM=xcb`, failing the check if the process doesn't stay running. The previous package check only proved the derivation *builds* — exactly why the startup bug below shipped silently. `xcb` (not `offscreen`) was chosen so the check also exercises the `libxcb-cursor` dlopen path.
-
-**2026-07-07 — Packaged-App Startup Fix + Skill Maintenance**
-
-- **Fixed the NixOS-installed package failing to launch** with "no Qt platform plugin could be initialized" — a different bug from the 2026-07-04 devShell fix below, and one that had been present in every packaged build. `wrapQtAppsHook`'s automatic wrap pass was silently dropping `QT_PLUGIN_PATH` from the final wrapper (clobbered by `buildPythonApplication`'s own Python wrap running after it), and `libxcb-cursor.so` was still missing from the closure. Fixed with `dontWrapQtApps = true` plus an explicit `postFixup` wrap so the Qt environment lands on the final binary.
-- Internal: added a `qt-nix-wrapper-diagnose` project skill and cleaned up the skill library (no functional/user-facing changes).
 
 _Earlier session entries (including 2026-07-04's devShell Qt fix, 2026-07-02's snapshots/backups/CI batch, 2026-06-26's audit #4, and 2026-06-22's user-managed categories) are recorded in [session-summary.md](session-summary.md), [session-summary-archive.md](session-summary-archive.md), and git history._
 
