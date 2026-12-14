@@ -4,7 +4,7 @@ A personal finance desktop application for two users (bosko and natty). Tracks r
 
 ## Current Status
 
-Active development — twelve tabs fully implemented, ordered alphabetically with Dashboard pinned first (Dashboard, Bills, Charts, Currency Converter, Debt Snowball, Expenses, Goals, Income, Notes, Payments, Stock Tips, Stocks). Everything is persisted to SQLite; every table has click-to-sort headers, and a global month selector above the tabs drives the month-aware tabs. The app ships as a Nix flake (installed as a system package on the `gaming` and `natalie-laptop` hosts), a **Flatpak**, and native **Windows/macOS** builds, all built on every push by CI — nothing beyond GitHub's hosted runners has verified the Flatpak/Windows/macOS builds, so treat those as CI-verified, not hardware-verified. A 346-test pytest suite runs offscreen in CI. Two pull requests are open and not yet merged: a fix for the app rendering light under a system `qt6ct` theme on NixOS hosts, and a new "Online Shopping" expense category. See [project-state.md](project-state.md) for current detail and [session-summary.md](session-summary.md) for the narrative log.
+Active development — twelve tabs fully implemented, ordered alphabetically with Dashboard pinned first (Dashboard, Bills, Charts, Currency Converter, Debt Snowball, Expenses, Goals, Income, Notes, Payments, Stock Tips, Stocks). Everything is persisted to SQLite; every table has click-to-sort headers, and a global month selector above the tabs drives the month-aware tabs. The app ships as a Nix flake (installed as a system package on the `gaming` and `natalie-laptop` hosts), a **Flatpak**, and native **Windows/macOS** builds, all built on every push by CI — nothing beyond GitHub's hosted runners has verified the Flatpak/Windows/macOS builds, so treat those as CI-verified, not hardware-verified. A 346-test pytest suite runs offscreen in CI. See [project-state.md](project-state.md) for current detail and [session-summary.md](session-summary.md) for the narrative log.
 
 ## Features
 
@@ -193,11 +193,11 @@ packaging/
 
 ## Recent Changes
 
-**2026-12-13 — Dark-Mode Regression Diagnosed; Fix and a New Category Pending Merge (PRs #5, #6)**
+**2026-12-13 — Dark-Mode Regression Fixed (Qt Version Skew) and a New Category (PRs #5, #6)**
 
-- No change has landed on `main` yet. A report that the app lost dark mode on a NixOS laptop was traced to a Qt version skew: on a host that themes Qt through the system `qt6ct` plugin, the app's own Qt (6.11, from the nixpkgs pinned in the host flake) refuses to load a plugin built for the system's newer Qt (6.12) and silently falls back to the light palette. The app has no dark-mode code of its own, so nothing in the app's behaviour was wrong.
-- **PR #5** (open, CI green): `flake.nix` uses the default `python3` instead of `python312`, so a host flake can make this input follow the system nixpkgs — keeping the app's Qt equal to the system's — without compiling scipy/matplotlib locally. Verified against the system nixpkgs: 344 tests and the Xvfb launch check pass, and the system theme plugin loads (dark palette).
-- **PR #6** (open, CI green): new **Online Shopping** expense category, seeded ahead of Savings/Other; existing databases pick it up at next launch (no migration). 346 tests.
+- A report that the app lost dark mode on a NixOS laptop was traced to a Qt version skew: on a host that themes Qt through the system `qt6ct` plugin, the app's own Qt (6.11, from the nixpkgs pinned in the host flake) refuses to load a plugin built for the system's newer Qt (6.12) and silently falls back to the light palette. The app has no dark-mode code of its own, so nothing in the app's behaviour was wrong. The fix is on `main`; hosts pick it up on their next rebuild.
+- **PR #5** (merged): `flake.nix` uses the default `python3` instead of `python312`, so a host flake can make this input follow the system nixpkgs — keeping the app's Qt equal to the system's — without compiling scipy/matplotlib locally. The host flake now does exactly that. Verified: 344 tests and the Xvfb launch check pass against the system nixpkgs, and the system theme plugin loads (dark palette).
+- **PR #6** (merged): new **Online Shopping** expense category, seeded ahead of Savings/Other; existing databases pick it up at next launch (no migration). 346 tests.
 
 **2026-09-08/09 — Final Audit of the Notes/Global-Selector Follow-ups (Internal), Merged as PR #4**
 

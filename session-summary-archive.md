@@ -1,3 +1,29 @@
+## Session: 2026-08-31 — `/improve-system` via `manager` agent (skill-tooling only)
+
+**Focus**: Close out a gap since the 2026-08-16 close-out — no app code changed; the only landed work was a `manager`-agent-run `/improve-system` sweep across the Claude-skill layer.
+
+### What changed (and why)
+- **`/improve-system` run end-to-end by the `manager` agent** (user asked for it explicitly), deciding every "confirm structural" gate itself per `~/.claude/manager-profile.md`. Landed as PR #2 (`chore/improve-system-2026-08-31` → squash-merged `4e06c47`), after watching real CI (flake-check, macos-package, flatpak-check, windows-package) to completion before merging.
+- **Real bug fixed**: `qt-visual-verify`'s documented headless command (`QT_QPA_PLATFORM=offscreen nix develop --command python <script>.py`) doesn't actually render offscreen — `flake.nix`'s devShell `shellHook` clobbers `QT_QPA_PLATFORM` after the shell starts. Fixed with a new `scripts/run-headless.sh` wrapper (sets the var via `env` *after* `--command` so it survives the shellHook); verified empirically both broken and fixed.
+- Two smaller skill-audit fixes: `db-migration`'s re-tag-existing-records decision now goes through `AskUserQuestion` (mutates real financial data); `secret-scan`'s SKILL.md no longer duplicates `scripts/secret-scan.sh`'s config block (pointed at the script as source of truth instead).
+- `fewer-permission-prompts` added 4 read-only, ≥3-occurrence Bash entries to `.claude/settings.json`.
+- skill-upgrade / skill-suggestion / agent-suggestion / claude-rules all came back clean.
+
+### Decisions
+- Fixed `qt-visual-verify` with a root-cause wrapper script rather than patching the wrong inline command in the docs.
+- Declined a `config.json` for `secret-scan` (would need matching `create-secret-scan` support, out of this project's scope) in favor of pointing prose at the existing script.
+
+### Issues / surprises
+- A first attempt at this same `/improve-system` run, in an earlier session that day, hit a permission/mode boundary the manager agent needed to flip to proceed autonomously — a designed hard boundary, correctly not routed around via a different tool. It offered to run directly instead or wait for the user to flip the mode interactively, and stopped there. A retry in a fresh session succeeded.
+- Session-closer's own transcript-cutoff detector (`find-last-skill-invocation.sh`) again mis-detected the last close — it reported a cutoff of 2026-08-31, but the actual last `chore(session)` commit was 2026-08-16. Fell back to the git-log baseline per the documented gotcha and mined all 6 intervening transcripts by hand; only the one commit above resulted from any of them.
+
+### Next session
+- No app-facing next steps opened this session — see `project-state.md`'s Next Steps (natalie-laptop rebuild, Charts GUI eyeball, non-Linux hardware verification, multi-user partitioning) for what's actually open.
+
+**Commits**: `4e06c47` (1 commit)
+
+---
+
 ## Session: 2026-08-16 — Currency Converter Tab + Tab Reorder
 
 **Focus**: Add a Currency Converter tab (two "Name (Country)" dropdowns, live rates), then reorder tabs alphabetically with Dashboard pinned first.

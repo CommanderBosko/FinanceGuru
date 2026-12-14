@@ -48,7 +48,7 @@ Additional feature areas built since: **Dashboard**, **Charts**, **Goals**, **De
 
 - **GUI:** PySide6 (Qt6)
 - **Database:** SQLite via `sqlite3` stdlib — file at `~/.local/share/financeguru/finance.db`
-- **Python:** 3.12, source layout under `src/financeguru/`
+- **Python:** the default `python3` of whichever nixpkgs builds it (3.13 on this flake's own lock, 3.14 when a host flake makes the input follow the system nixpkgs; the Windows/macOS CI jobs still pin 3.12), source layout under `src/financeguru/`
 - **Environment:** Nix flake — all deps declared in `flake.nix`
 
 ## Common Commands

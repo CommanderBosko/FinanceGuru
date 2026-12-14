@@ -4,6 +4,36 @@ _Older entries are in [session-summary-archive.md](session-summary-archive.md)._
 
 ---
 
+## Session: 2026-12-13 (evening) — App Still Light After Rebuild: Landing the Dark-Mode Fix (FinanceGuru #5/#6, NixOS #232)
+
+**Focus**: The user's app was still light after "our latest rebuild" and they asked whether a Rust build would be more consistent. Found the fix PRs had never merged, answered the Rust question, then landed them.
+
+### What changed (and why)
+- **Why the rebuild changed nothing:** FinanceGuru #5 and NixOS #232 were still open — `~/NixOS/flake.nix` had no `follows`, and the installed app was on qtbase/PySide6 6.11.0 against the system's 6.12.0 `qt6ct` plugin. **Rust: no** — Qt bindings would ship their own Qt and hit the same skew; a non-Qt toolkit would ignore `qt6ct` entirely and need its own dark-mode detection.
+- **Landed FinanceGuru #5 (`2a7c3bf`), NixOS #232 (`d62e21d`) and FinanceGuru #6 (`1e79775`)** with `land-prs`: each waited for CI and was merged pinned to the checked head SHA; merged branches deleted locally and on both remotes after confirmation. No PR is open in either repo.
+- **NixOS #232 conflicted in `flake.lock`** (the 2026-12-13 input bump, #233, landed first). Merged `main` into its branch with a normal push (`8ec3c68`), took `main`'s lock, re-locked so `financeguru` follows `nixpkgs`, and bumped it to merged FinanceGuru `main`. All 5 hosts evaluate; a dry-run build of gaming pulls PySide6/qtbase 6.12.0 (= the system's); "evaluate all hosts" CI passed.
+- **Merged `main` re-tested:** 346 passed, 2 skipped (#5 and #6 had only been tested separately).
+- **Docs:** `CLAUDE.md`'s stale "Python: 3.12" corrected; state files and the README's "PRs open" statements updated to merged.
+
+### Decisions
+- Resolve the lock conflict by merge-and-relock, not rebase + force-push (force-push is a blocked action in the public NixOS repo). The lock now follows merged FinanceGuru `main`, superseding the earlier "lock to #5's head" decision.
+- Verified the combined tree: #6's branch-to-`main` diff is byte-identical to #5's own `flake.nix` change, so nothing of #5 was reverted.
+
+### Issues / surprises
+- **Nothing is applied yet.** No host has been rebuilt, so gaming and natalie-laptop still render light until `nh os boot` + reboot. natalie-laptop itself has still never been checked (its herdr agent needs `/login`).
+- The NixOS lock points at FinanceGuru `2a7c3bf`, which predates #6, so the Online Shopping category needs a further `nix flake update financeguru`.
+- Slip: ran `git fetch` and the local-`main` sync in parallel, so the sync used a stale `origin/main` and showed the old tip; redone sequentially. Also called `AskUserQuestion` as a bare tool once instead of through the REPL (no side effects).
+
+### Next session
+- Rebuild gaming and natalie-laptop (`nh os boot` + reboot) and confirm FinanceGuru renders dark, natalie-laptop first-hand.
+- `nix flake update financeguru` in `~/NixOS` (via a PR) to pick up #6.
+
+**Commits**: FinanceGuru `367455f..1e79775` (5 commits — #5 and #6's heads and merges, authored the previous session and landed this one); NixOS `052f90c..d62e21d` (`8ec3c68` lock-resolution merge + the #232 merge).
+
+Secret-scan: clean (project `secret-scan` skill: working tree + 137 commits, `.gitignore` covers `*.db`/`*.sqlite*`; no new untracked files this close).
+
+---
+
 ## Session: 2026-12-13 — natalie-laptop Dark-Mode Regression: Root Cause + Fix PRs, and an Online Shopping Category
 
 **Focus**: Find out why FinanceGuru lost dark mode on natalie-laptop (via the Claude agent on that machine, reachable through herdr), then fix it. A mid-session request added a new expense category.
@@ -120,32 +150,6 @@ Secret-scan: clean (project `secret-scan` skill: working tree + 132 commits, `.g
 - Unrelated carry-forward items unchanged: natalie-laptop `nix flake update` + rebuild, a real-display GUI eyeball of Charts/Expenses, Windows/macOS/Flatpak hardware verification, multi-user data partitioning.
 
 **Commits**: `65a8830..d5d0ece` (5 commits, merged as `c2079b8`)
-
----
-
-## Session: 2026-08-31 — `/improve-system` via `manager` agent (skill-tooling only)
-
-**Focus**: Close out a gap since the 2026-08-16 close-out — no app code changed; the only landed work was a `manager`-agent-run `/improve-system` sweep across the Claude-skill layer.
-
-### What changed (and why)
-- **`/improve-system` run end-to-end by the `manager` agent** (user asked for it explicitly), deciding every "confirm structural" gate itself per `~/.claude/manager-profile.md`. Landed as PR #2 (`chore/improve-system-2026-08-31` → squash-merged `4e06c47`), after watching real CI (flake-check, macos-package, flatpak-check, windows-package) to completion before merging.
-- **Real bug fixed**: `qt-visual-verify`'s documented headless command (`QT_QPA_PLATFORM=offscreen nix develop --command python <script>.py`) doesn't actually render offscreen — `flake.nix`'s devShell `shellHook` clobbers `QT_QPA_PLATFORM` after the shell starts. Fixed with a new `scripts/run-headless.sh` wrapper (sets the var via `env` *after* `--command` so it survives the shellHook); verified empirically both broken and fixed.
-- Two smaller skill-audit fixes: `db-migration`'s re-tag-existing-records decision now goes through `AskUserQuestion` (mutates real financial data); `secret-scan`'s SKILL.md no longer duplicates `scripts/secret-scan.sh`'s config block (pointed at the script as source of truth instead).
-- `fewer-permission-prompts` added 4 read-only, ≥3-occurrence Bash entries to `.claude/settings.json`.
-- skill-upgrade / skill-suggestion / agent-suggestion / claude-rules all came back clean.
-
-### Decisions
-- Fixed `qt-visual-verify` with a root-cause wrapper script rather than patching the wrong inline command in the docs.
-- Declined a `config.json` for `secret-scan` (would need matching `create-secret-scan` support, out of this project's scope) in favor of pointing prose at the existing script.
-
-### Issues / surprises
-- A first attempt at this same `/improve-system` run, in an earlier session that day, hit a permission/mode boundary the manager agent needed to flip to proceed autonomously — a designed hard boundary, correctly not routed around via a different tool. It offered to run directly instead or wait for the user to flip the mode interactively, and stopped there. A retry in a fresh session succeeded.
-- Session-closer's own transcript-cutoff detector (`find-last-skill-invocation.sh`) again mis-detected the last close — it reported a cutoff of 2026-08-31, but the actual last `chore(session)` commit was 2026-08-16. Fell back to the git-log baseline per the documented gotcha and mined all 6 intervening transcripts by hand; only the one commit above resulted from any of them.
-
-### Next session
-- No app-facing next steps opened this session — see `project-state.md`'s Next Steps (natalie-laptop rebuild, Charts GUI eyeball, non-Linux hardware verification, multi-user partitioning) for what's actually open.
-
-**Commits**: `4e06c47` (1 commit)
 
 ---
 
