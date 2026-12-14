@@ -18,7 +18,14 @@
       f rec {
         inherit system;
         pkgs = nixpkgs.legacyPackages.${system};
-        python = pkgs.python312;
+        # The default python3, not a pinned minor. A host flake that makes this
+        # input follow the system nixpkgs (the NixOS repo does) only gets
+        # binary-cached package sets for the default interpreter; python312
+        # there means compiling scipy/matplotlib locally. Following the system
+        # nixpkgs also keeps PySide6's Qt in step with the system's qt6ct theme
+        # plugin, which Qt refuses to load when built for a newer minor than the
+        # app's Qt (the app then silently falls back to the light palette).
+        python = pkgs.python3;
         pythonDeps = ps: with ps; [
           pyside6
           yfinance
