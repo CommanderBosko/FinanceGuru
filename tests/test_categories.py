@@ -61,6 +61,32 @@ def test_seeding_is_idempotent():
     assert category_repo.names() == CATEGORIES
 
 
+def test_new_seeded_category_is_backfilled_into_an_older_db_before_savings():
+    # Simulate a database created before "Online Shopping" joined the seed list:
+    # its row is absent and Savings/Other sit one position earlier. The backfill
+    # takes Savings' position, so the order relies on the name tie-break.
+    with db.get_connection() as conn:
+        conn.execute("DELETE FROM categories WHERE name='Online Shopping'")
+        conn.execute(
+            "UPDATE categories SET position = position - 1"
+            " WHERE name IN ('Savings', 'Other')"
+        )
+
+    db.init_db()
+
+    assert category_repo.names() == CATEGORIES
+
+
+def test_seeding_leaves_a_user_made_category_of_the_same_name_alone():
+    with db.get_connection() as conn:
+        conn.execute("DELETE FROM categories WHERE name='Online Shopping'")
+    category_repo.add("Online Shopping")  # user created it themselves
+
+    db.init_db()
+
+    assert category_repo.names().count("Online Shopping") == 1
+
+
 def test_add_appends_after_seeded_categories():
     category_repo.add("Childcare")
     assert category_repo.names()[-1] == "Childcare"
