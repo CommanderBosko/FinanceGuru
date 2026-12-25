@@ -26,3 +26,7 @@ Watch the GitHub Actions run for the current (or a given) branch/commit to compl
 ## Scripts
 
 - `scripts/watch-ci.sh [branch] [run-id]` — resolves the run ID for a branch, retrying briefly to cover the post-push run-creation race before falling back to the most recent run (and warning if that fallback's commit doesn't match HEAD). Watches it with `gh run watch --exit-status`, prints per-job conclusions via `gh run view --json jobs`, and on failure prints `gh run view --log-failed`. Exits with the same status as `gh run watch`. Called by step 2.
+
+## Gotchas
+
+- **A red run isn't always broken code** (2026-12-25). `macos-package` failed twice on `main` because GitHub never gave it a runner: the job has no steps and `gh run view --log-failed` prints nothing. When you see that, read the job's annotations before calling it a code failure: `gh run view <run-id> --json jobs` for the job's `databaseId`, then `gh api repos/CommanderBosko/FinanceGuru/check-runs/<databaseId>/annotations`. If it says the job was not acquired or names capacity, report that and offer `gh run rerun <run-id> --failed`.
