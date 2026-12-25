@@ -1,12 +1,19 @@
-"""Shared QTableWidgetItem builders and display formatters.
+"""Shared QTableWidgetItem builders, display formatters and selection handling.
 
 Every table view needs right- and centre-aligned cells; these were previously
 re-declared (often inside per-row loops, rebuilding the closure each iteration)
 across the view modules. Import these instead.
+
+Selection lives here too (``setup_record_table``, ``repopulating``,
+``selected_record``): Qt tracks it by row *position*, so a view that rewrites
+its cells in place leaves the highlight on whichever record landed in that row.
 """
 
+from collections.abc import Generator
+from contextlib import contextmanager
+
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QTableWidgetItem
+from PySide6.QtWidgets import QTableWidget, QTableWidgetItem
 
 
 def money(value) -> str:
@@ -61,3 +68,58 @@ def center(text: str, sort_key=None) -> QTableWidgetItem:
     item = SortableItem(text, sort_key) if sort_key is not None else QTableWidgetItem(text)
     item.setTextAlignment(_CENTER)
     return item
+
+
+# ── Record selection ────────────────────────────────────────────────────────
+# Each row stores its record (a model dataclass, or a dict for payments) under
+# UserRole on one cell — column 0 unless a view says otherwise.
+
+def setup_record_table(table: QTableWidget) -> None:
+    """Whole-row, one-at-a-time selection — every row action takes one record."""
+    table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+    table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+
+
+def _record_id(record):
+    return record.get("id") if isinstance(record, dict) else getattr(record, "id", None)
+
+
+def _record_at(table: QTableWidget, row: int, record_col: int):
+    item = table.item(row, record_col)
+    return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+
+
+def selected_record(table: QTableWidget, record_col: int = 0):
+    """The highlighted row's record, or None unless exactly one row is highlighted.
+
+    Reads the selection rather than ``currentRow()``: the "current" cell keeps
+    pointing at a row after a Ctrl-click has un-highlighted it.
+    """
+    rows = {item.row() for item in table.selectedItems()}
+    return _record_at(table, rows.pop(), record_col) if len(rows) == 1 else None
+
+
+@contextmanager
+def repopulating(table: QTableWidget, record_col: int = 0) -> Generator[None, None, None]:
+    """Rewrite a table's rows while keeping the *record* selected, not the row.
+
+    Suspends sorting for the duration (inserting into a live-sorted table
+    reshuffles rows mid-loop), then re-highlights the previously selected record
+    wherever it ended up. If it is no longer listed, nothing is selected, so an
+    action button can never act on a record the user didn't pick.
+    """
+    keep = _record_id(selected_record(table, record_col))
+    sorting = table.isSortingEnabled()
+    table.setSortingEnabled(False)
+    table.clearSelection()
+    table.setCurrentItem(None)
+    try:
+        yield
+    finally:
+        table.setSortingEnabled(sorting)
+    if keep is None:
+        return
+    for row in range(table.rowCount()):
+        if _record_id(_record_at(table, row, record_col)) == keep:
+            table.selectRow(row)
+            return
