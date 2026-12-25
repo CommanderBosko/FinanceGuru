@@ -27,7 +27,6 @@ CURRENCIES = [
     ("DKK", "Krone (Denmark)"),
     ("NOK", "Krone (Norway)"),
     ("RON", "Leu (Romania)"),
-    ("BGN", "Lev (Bulgaria)"),
     ("TRY", "Lira (Turkey)"),
     ("MXN", "Peso (Mexico)"),
     ("PHP", "Peso (Philippines)"),

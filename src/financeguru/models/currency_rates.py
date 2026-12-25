@@ -1,5 +1,24 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+
+
+def usable_rates(raw: Mapping) -> dict[str, Decimal]:
+    """The entries of ``raw`` that can actually be converted with.
+
+    Every rate is a divisor for some currency pair, so a zero, negative, NaN or
+    infinite one is dropped rather than stored. Applied both to the API response
+    and to the cache, which outlives whatever version wrote it.
+    """
+    rates: dict[str, Decimal] = {}
+    for code, value in raw.items():
+        try:
+            rate = Decimal(str(value))
+        except InvalidOperation:
+            continue
+        if rate.is_finite() and rate > 0:
+            rates[code] = rate
+    return rates
 
 
 @dataclass

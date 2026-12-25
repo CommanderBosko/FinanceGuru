@@ -12,7 +12,8 @@ from decimal import Decimal
 
 import pytest
 
-from financeguru.currencies import PIVOT_BASE
+from financeguru.currencies import CURRENCIES, PIVOT_BASE
+from financeguru.db import get_connection
 from financeguru.rates import RatesFetcher
 from financeguru.repositories import currency_rates as rates_repo
 from financeguru.repositories import preferences as prefs_repo
@@ -167,3 +168,99 @@ def test_rates_ready_updates_ui_even_if_the_cache_write_fails(view, monkeypatch)
 
     assert view._result.text() == "50.00 EUR"
     assert "Rates as of 2026-08-15" in view._status.text()
+
+
+# ── Fetch status survives refresh() ─────────────────────────────────────────
+# The launch fetch ends while the Dashboard is showing; opening this tab then
+# calls refresh(), which used to overwrite whatever the fetch had reported.
+
+def test_offline_status_survives_refresh(view):
+    view._on_rates_ready(_RATES, "2026-08-15")
+    view._on_fetch_error("network down")
+    view.refresh()
+    assert "Offline" in view._status.text()
+    assert "2026-08-15" in view._status.text()
+
+
+def test_error_with_no_cache_survives_refresh(view):
+    view._on_fetch_error("Could not fetch exchange rates.")
+    view.refresh()
+    assert view._status.text() == "Could not fetch exchange rates."
+
+
+def test_a_successful_fetch_clears_the_offline_status(view):
+    view._on_fetch_error("network down")
+    view._on_rates_ready(_RATES, "2026-08-16")
+    view.refresh()
+    assert view._status.text() == "Rates as of 2026-08-16"
+
+
+def test_fetching_status_survives_refresh_while_a_fetch_is_running(view):
+    # _no_network stubs start(), so the constructor's fetch never completes.
+    view._load_cached_rates()
+    view.refresh()
+    assert "Fetching" in view._status.text()
+
+
+# ── Rate display ────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("rate, shown", [
+    ("16300.5", "1 USD = 16300.5000 EUR"),
+    ("0.5", "1 USD = 0.5000 EUR"),
+    ("0.0613", "1 USD = 0.06130 EUR"),
+    ("0.0000454321", "1 USD = 0.00004543 EUR"),
+])
+def test_small_rates_keep_significant_digits(view, rate, shown):
+    view._on_rates_ready({"USD": Decimal("1"), "EUR": Decimal(rate)}, "2026-08-15")
+    assert view._rate_label.text() == shown
+
+
+def test_a_currency_missing_from_the_table_is_explained(view):
+    view._on_rates_ready(_RATES, "2026-08-15")
+    view._to_combo.setCurrentIndex(view._to_combo.findData("JPY"))
+    assert view._result.text() == "—"
+    assert view._rate_label.text() == "No rate published for JPY"
+
+
+def test_lev_is_no_longer_offered():
+    assert "BGN" not in {code for code, _ in CURRENCIES}
+
+
+def test_a_saved_lev_preference_and_cache_still_load(view, qapp):
+    prefs_repo.set("currency_converter.to", "BGN")
+    view._on_rates_ready(dict(_RATES, BGN=Decimal("1.8")), "2026-08-15")
+
+    reopened = CurrencyConverterView()
+    assert reopened._to_combo.currentData() == "EUR"  # DEFAULT_TO
+    assert reopened._result.text() == "50.00 EUR"
+    reopened.deleteLater()
+    qapp.processEvents()
+
+
+# ── A bad cache must never stop the app ─────────────────────────────────────
+# MainWindow builds this view, so an exception here means no window at all.
+
+@pytest.mark.parametrize("rates_json", [
+    '{"USD": "0", "EUR": "0.5"}',
+    '{"USD": "NaN", "EUR": "0.5"}',
+    '{"USD": "1", "EUR": "1e40"}',
+    "not json",
+])
+def test_view_opens_on_a_bad_cached_rate(qapp, temp_db, rates_json):
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT INTO currency_rates (base, rates_json, fetched_at) VALUES (?, ?, '2026-08-15')",
+            (PIVOT_BASE, rates_json),
+        )
+    v = CurrencyConverterView()
+    assert v._result.text() == "—"
+    v.deleteLater()
+    qapp.processEvents()
+
+
+def test_cancel_threads_does_not_wait(view, monkeypatch):
+    cancelled = []
+    monkeypatch.setattr(RatesFetcher, "cancel", lambda self: cancelled.append(True), raising=False)
+    monkeypatch.setattr(RatesFetcher, "wait", lambda *a: pytest.fail("cancel_threads() must not wait"))
+    view.cancel_threads()
+    assert cancelled == [True]
