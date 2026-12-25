@@ -8,10 +8,15 @@ from PySide6.QtWidgets import (
 )
 
 from financeguru.models.stock_tip import StockTip
-from financeguru.prices import TipFetcher, stop_fetcher
+from financeguru.prices import (
+    FETCH_FAILED_HINT, TipFetcher, cancel_fetcher, load_rates, no_rate_reason,
+    stop_fetcher, to_usd,
+)
 from financeguru.repositories import stock_tips as tips_repo
 from financeguru.views._month_filter import MonthKey, month_prefix
-from financeguru.views._table import center, money, right
+from financeguru.views._table import (
+    center, money, repopulating, right, selected_record, setup_record_table,
+)
 from financeguru.views.context_menu import attach_row_menu
 from financeguru.views.stock_tip_dialog import StockTipDialog
 
@@ -33,6 +38,8 @@ class StockTipsView(QWidget):
         super().__init__(parent)
         self._tips: list[StockTip] = []
         self._fetcher: TipFetcher | None = None
+        # {ticker: why its analyst target was left blank}, from the last refresh.
+        self._target_problems: dict[str, str] = {}
         # The currently filtered (year, month), or None for "All" — matches
         # this tab's pre-existing behavior (no filtering at all) as the
         # standalone default. Under MainWindow, driven by the global month
@@ -59,7 +66,7 @@ class StockTipsView(QWidget):
         self._table = QTableWidget(0, len(_COLS))
         self._table.setHorizontalHeaderLabels(_COLS)
         self._table.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
-        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        setup_record_table(self._table)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setAlternatingRowColors(True)
         self._table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
@@ -68,6 +75,7 @@ class StockTipsView(QWidget):
 
         self._status = QLabel()
         self._status.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self._status.setWordWrap(True)
         layout.addWidget(self._status)
 
         self._btn_add.clicked.connect(self._on_add)
@@ -114,13 +122,16 @@ class StockTipsView(QWidget):
 
     def _render(self) -> None:
         visible = self._visible_tips()
-        self._table.setSortingEnabled(False)
-        self._table.setRowCount(len(visible))
-        for row, tip in enumerate(visible):
-            self._render_row(row, tip)
-        self._table.setSortingEnabled(True)
+        with repopulating(self._table):
+            self._table.setRowCount(len(visible))
+            for row, tip in enumerate(visible):
+                self._render_row(row, tip)
         count = len(visible)
-        self._status.setText(f"{count} tip{'s' if count != 1 else ''}")
+        lines = [f"{count} tip{'s' if count != 1 else ''}"]
+        for ticker in dict.fromkeys(t.ticker for t in visible if t.analyst_target is None):
+            if ticker in self._target_problems:
+                lines.append(f"No analyst target for {ticker}: {self._target_problems[ticker]}")
+        self._status.setText("\n".join(lines))
 
     def _render_row(self, row: int, tip: StockTip) -> None:
         def _colored(item: QTableWidgetItem, value: str) -> QTableWidgetItem:
@@ -151,11 +162,7 @@ class StockTipsView(QWidget):
         self._table.setItem(row, 7, QTableWidgetItem(tip.notes or ""))
 
     def _selected_tip(self) -> StockTip | None:
-        row = self._table.currentRow()
-        if row < 0 or not self._table.selectedItems():
-            return None
-        item = self._table.item(row, 0)
-        return item.data(Qt.ItemDataRole.UserRole) if item else None
+        return selected_record(self._table)
 
     def _on_selection_changed(self) -> None:
         enabled = bool(self._table.selectedItems())
@@ -167,6 +174,7 @@ class StockTipsView(QWidget):
         if dialog.exec():
             tips_repo.add(dialog.tip())
             self._load()
+        dialog.deleteLater()  # parented to this view, so it would outlive its use
 
     def _on_edit(self) -> None:
         tip = self._selected_tip()
@@ -174,8 +182,9 @@ class StockTipsView(QWidget):
             return
         dialog = StockTipDialog(self, tip)
         if dialog.exec():
-            tips_repo.update(dialog.tip())
+            tips_repo.update(dialog.tip(), analyst_fetched=dialog.analyst_fetched())
             self._load()
+        dialog.deleteLater()
 
     def _on_delete(self) -> None:
         tip = self._selected_tip()
@@ -221,6 +230,11 @@ class StockTipsView(QWidget):
         self._btn_refresh.setEnabled(True)
         self._btn_refresh.setText("Refresh Analyst Data")
 
+    def cancel_threads(self) -> None:
+        # Called by MainWindow.closeEvent on every view before stop_threads(),
+        # so several fetchers wind down together rather than one by one.
+        cancel_fetcher(self._fetcher)
+
     def stop_threads(self) -> None:
         # Called by MainWindow.closeEvent on quit. This view is nested in a
         # QTabWidget and never receives its own close event, so cleanup can't
@@ -229,15 +243,20 @@ class StockTipsView(QWidget):
 
     def _on_tips_ready(self, data: dict) -> None:
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        rates = load_rates()
+        self._target_problems = {}
         for tip in self._tips:
-            info = data.get(tip.ticker, {})
-            tips_repo.update_analyst_data(
-                tip.id,
-                info.get("action"),
-                info.get("target"),
-                info.get("count"),
-                now,
-            )
+            info = data.get(tip.ticker)
+            if info is None:
+                # Failed, or added after the fetch began: keep the stored data
+                # and its older timestamp rather than blanking both.
+                continue
+            target = info["target"]
+            if target is not None:
+                target = to_usd(target, info["currency"], rates)
+                if target is None:
+                    self._target_problems[tip.ticker] = no_rate_reason(info["currency"])
+            tips_repo.update_analyst_data(tip.id, info["action"], target, info["count"], now)
         self._btn_refresh.setEnabled(True)
         self._btn_refresh.setText("Refresh Analyst Data")
         self._load()
@@ -253,6 +272,5 @@ class StockTipsView(QWidget):
             "Some Data Unavailable",
             "Could not fetch analyst data for: "
             + ", ".join(tickers)
-            + ".\n\nThis is usually a temporary network or rate-limit issue. "
-            "Try refreshing again shortly.",
+            + f".\n\n{FETCH_FAILED_HINT}",
         )

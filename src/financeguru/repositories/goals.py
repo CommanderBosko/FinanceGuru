@@ -1,5 +1,6 @@
 import sqlite3
 
+from financeguru.categories import SAVINGS_CATEGORY
 from financeguru.db import get_connection
 from financeguru.models.bill import Bill
 from financeguru.models.goal import Goal
@@ -122,6 +123,10 @@ def update_with_bill(goal: Goal, bill: Bill, *, bill_is_new: bool) -> None:
 def delete_with_bill(goal_id: int, bill_id: int | None, delete_linked_notes: bool = False) -> None:
     """Delete `goal` and its mirrored bill (if any) together, atomically.
 
+    Payments already made toward the goal are kept: they're unlinked from the
+    bill first (deleting a bill deletes its payments), labelled with the goal's
+    name, and pinned to Savings so past charts don't recount them as spending.
+
     Mirrors `delete`'s / `bills.delete`'s `delete_linked_notes` semantics for
     both linked-note sets (via goal_id and via bill_id) so a caller that
     already resolved the "delete linked notes too?" prompt across both can
@@ -129,6 +134,13 @@ def delete_with_bill(goal_id: int, bill_id: int | None, delete_linked_notes: boo
     """
     with get_connection() as conn:
         if bill_id is not None:
+            conn.execute(
+                "UPDATE payments SET bill_id = NULL, category = ?,"
+                " notes = (SELECT 'Goal: ' || name FROM goals WHERE id = ?)"
+                "         || CASE WHEN COALESCE(notes, '') = '' THEN '' ELSE ' — ' || notes END"
+                " WHERE bill_id = ?",
+                (SAVINGS_CATEGORY, goal_id, bill_id),
+            )
             bills.delete(bill_id, delete_linked_notes=delete_linked_notes, conn=conn)
         if delete_linked_notes:
             conn.execute("DELETE FROM notes WHERE goal_id=?", (goal_id,))

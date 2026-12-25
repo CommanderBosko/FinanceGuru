@@ -2,10 +2,12 @@ from decimal import Decimal
 
 import pytest
 
+from financeguru import reporting
 from financeguru.models.bill import Bill
 from financeguru.models.goal import Goal
 from financeguru.models.note import Note
-from financeguru.repositories import bills, goals, notes
+from financeguru.models.payment import Payment
+from financeguru.repositories import bills, goals, notes, payments
 
 
 def test_add_and_round_trip():
@@ -170,3 +172,30 @@ def test_delete_with_bill_none_only_removes_the_goal():
     goals.delete_with_bill(gid, None)
 
     assert goals.get_all() == []
+
+
+def _funded_goal() -> tuple[int, int]:
+    goal_id, bill_id = goals.add_with_bill(
+        Goal(name="Laptop", price=Decimal("300"), target_date="2026-11-30", start_date="2026-09-01"),
+        Bill(name="Laptop", amount=Decimal("100"), due_day=30, category="Savings"),
+    )
+    payments.add(Payment(bill_id=bill_id, amount=Decimal("100"), paid_date="2026-09-05"))
+    payments.add(Payment(bill_id=bill_id, amount=Decimal("200"), paid_date="2026-10-05", notes="bonus"))
+    return goal_id, bill_id
+
+
+def test_deleting_a_goal_keeps_its_payments():
+    goals.delete_with_bill(*_funded_goal())
+
+    kept = {p["paid_date"]: p for p in payments.get_all()}
+    assert {p["amount"] for p in kept.values()} == {Decimal("100"), Decimal("200")}
+    assert all(p["bill_id"] is None for p in kept.values())
+    assert kept["2026-09-05"]["notes"] == "Goal: Laptop"
+    assert kept["2026-10-05"]["notes"] == "Goal: Laptop — bonus"
+
+
+def test_a_deleted_goals_payments_still_count_as_savings_not_spending():
+    ids = _funded_goal()
+    before = reporting.category_breakdown(2026, 10)
+    goals.delete_with_bill(*ids)
+    assert reporting.category_breakdown(2026, 10) == before == {"Savings": 200.0}

@@ -17,16 +17,25 @@ hitting the API rather than trusting the docs:
 
 import json
 import sys
+import time
 import traceback
 from decimal import Decimal
 
 from PySide6.QtCore import QThread, Signal
 
+from financeguru.models.currency_rates import usable_rates
+
 _FRANKFURTER_URL = "https://api.frankfurter.dev/v1/latest?from={base}"
 _USER_AGENT = "FinanceGuru/1.0 (+https://github.com/CommanderBosko/FinanceGuru)"
 
-# Per-request socket timeout (connect + read), in seconds.
+# Socket timeout (connect + each read), in seconds.
 _REQUEST_TIMEOUT_S = 8.0
+
+# Limits on the response as a whole. The socket timeout restarts with every read,
+# so on its own a server trickling out bytes could hold the thread indefinitely.
+# A real table is about 1 KB.
+_TOTAL_TIMEOUT_S = 15.0
+_MAX_RESPONSE_BYTES = 1024 * 1024
 
 # How long stop_fetcher() waits for an in-flight fetch to unwind before giving
 # up on it: the request is bounded by the socket cap above, plus headroom.
@@ -46,6 +55,10 @@ class RatesFetcher(QThread):
     def __init__(self, base: str, parent=None):
         super().__init__(parent)
         self._base = base
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
 
     def run(self) -> None:
         import urllib.request  # deferred: keeps import cost off the GUI thread's startup path
@@ -53,28 +66,74 @@ class RatesFetcher(QThread):
         try:
             url = _FRANKFURTER_URL.format(base=self._base)
             request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
-            with urllib.request.urlopen(request, timeout=_REQUEST_TIMEOUT_S) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
-            rates = {code: Decimal(str(value)) for code, value in payload["rates"].items()}
+            deadline = time.monotonic() + _TOTAL_TIMEOUT_S
+            with urllib.request.urlopen(
+                request, timeout=_REQUEST_TIMEOUT_S, context=_ssl_context()
+            ) as resp:
+                body = self._read(resp, deadline)
+            if self._cancelled:
+                return
+            payload = json.loads(body.decode("utf-8"))
+            rates = usable_rates(payload["rates"])
+            if not rates:
+                raise ValueError("the response contains no usable rate")
             rates[self._base] = Decimal("1")  # Frankfurter omits the base from its own table
-            self.rates_ready.emit(rates, payload.get("date", ""))
+            self.rates_ready.emit(rates, str(payload.get("date") or ""))
         except Exception:
+            if self._cancelled:
+                return
             traceback.print_exc(file=sys.stderr)
             self.fetch_error.emit(_FETCH_ERROR_MSG)
 
+    def _read(self, resp, deadline: float) -> bytes:
+        body = bytearray()
+        # read1() returns after a single socket read, so cancellation and the
+        # limits are checked between reads; read() would block until the end.
+        while not self._cancelled and (chunk := resp.read1(65536)):
+            body += chunk
+            if len(body) > _MAX_RESPONSE_BYTES:
+                raise ValueError("the response is too large")
+            if time.monotonic() > deadline:
+                raise TimeoutError("the response took too long")
+        return bytes(body)
+
+
+def _ssl_context():
+    """The platform's trusted CAs plus certifi's.
+
+    The Python inside a frozen macOS build looks for OpenSSL's CA file at a path
+    that only exists on the build machine, which would fail every request.
+    """
+    import ssl
+
+    import certifi
+
+    context = ssl.create_default_context()
+    context.load_verify_locations(certifi.where())
+    return context
+
+
+def cancel_fetcher(fetcher: "RatesFetcher | None") -> None:
+    """Ask an in-flight fetch to stop, without waiting for it.
+
+    Lets a closing window cancel every fetcher before it waits on any of them,
+    so the waits overlap instead of adding up. Follow with stop_fetcher().
+    """
+    if fetcher is not None:
+        fetcher.cancel()
+
 
 def stop_fetcher(fetcher: "RatesFetcher | None") -> None:
-    """Block until an in-flight fetch unwinds. Safe to call with None or a
-    fetcher that isn't running.
+    """Cancel an in-flight fetch and block until it unwinds. Safe to call with
+    None or a fetcher that isn't running.
 
-    There's nothing to cooperatively cancel mid-flight (one request, not a
-    per-ticker loop like prices.py's fetchers), but the socket timeout passed
-    to urlopen() only bounds the connect/send/recv phase — DNS resolution
-    (getaddrinfo) has no timeout of its own and can hang past it on a
-    misbehaving resolver. So, same as prices.py's stop_fetcher, the bounded
-    wait falls back to an unbounded one rather than risk "QThread destroyed
-    while still running" aborting the process on quit.
+    Cancelling takes effect between reads, each bounded by the socket timeout,
+    but DNS resolution (getaddrinfo) has no timeout of its own and can hang past
+    it on a misbehaving resolver. So, same as prices.py's stop_fetcher, the
+    bounded wait falls back to an unbounded one rather than risk "QThread
+    destroyed while still running" aborting the process on quit.
     """
+    cancel_fetcher(fetcher)
     if fetcher is not None and fetcher.isRunning():
         if not fetcher.wait(_STOP_WAIT_MS):
             fetcher.wait()

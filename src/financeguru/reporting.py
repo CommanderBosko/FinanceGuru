@@ -40,12 +40,13 @@ def _categorized_rows(conn, year: int, month: int, goal_bill_ids: set[int]) -> l
     prefix = f"{year}-{month:02d}-%"
     rows: list[tuple[str, Decimal]] = []
 
-    # Payments inherit their bill's category. A payment with no bill falls back to
-    # the default; a payment against a goal-linked bill is treated as savings.
+    # Payments inherit their bill's category. A payment against a goal-linked bill
+    # is treated as savings; one with no bill uses its own category if it has one
+    # (contributions kept after their goal was deleted), else the default.
     for r in conn.execute(
         """
         SELECT p.amount AS amount,
-               b.category AS category,
+               COALESCE(p.category, b.category) AS category,
                p.bill_id AS bill_id
         FROM payments p
         LEFT JOIN bills b ON p.bill_id = b.id
@@ -55,10 +56,8 @@ def _categorized_rows(conn, year: int, month: int, goal_bill_ids: set[int]) -> l
     ):
         if r["bill_id"] in goal_bill_ids:
             category = SAVINGS_CATEGORY
-        elif r["bill_id"] is None or r["category"] is None:
-            category = DEFAULT_CATEGORY
         else:
-            category = r["category"]
+            category = r["category"] or DEFAULT_CATEGORY
         rows.append((category, to_decimal(r["amount"])))
 
     for r in conn.execute(
@@ -71,7 +70,7 @@ def _categorized_rows(conn, year: int, month: int, goal_bill_ids: set[int]) -> l
     return rows
 
 
-def _months_ending_now(window: int) -> list[tuple[int, int]]:
+def months_ending_now(window: int) -> list[tuple[int, int]]:
     """The last ``window`` (year, month) pairs, oldest first, ending this month."""
     today = date.today()
     months: list[tuple[int, int]] = []
@@ -103,7 +102,7 @@ def monthly_spending(window: int = 12) -> list[dict]:
     result: list[dict] = []
     with get_connection() as conn:
         goal_bill_ids = _goal_bill_ids(conn)
-        for year, month in _months_ending_now(window):
+        for year, month in months_ending_now(window):
             by_category: dict[str, Decimal] = {}
             total = Decimal("0")
             for category, amount in _categorized_rows(conn, year, month, goal_bill_ids):

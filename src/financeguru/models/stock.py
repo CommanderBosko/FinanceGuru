@@ -9,7 +9,7 @@ class Stock:
     purchase_price: Decimal
     purchase_date: str
     notes: str | None = None
-    # Most recent fetched market price and the ISO date it was fetched,
+    # Most recent fetched market price (in dollars) and the ISO date it was fetched,
     # persisted so net-worth snapshots can value the position without a
     # network call. None until the first successful price refresh.
     last_price: Decimal | None = None

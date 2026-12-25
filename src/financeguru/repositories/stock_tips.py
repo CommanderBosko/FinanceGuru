@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from financeguru.db import get_connection
 from financeguru.models.stock_tip import StockTip
 from financeguru.money import optional_decimal
@@ -41,28 +43,35 @@ def add(tip: StockTip) -> int:
         return cur.lastrowid or 0
 
 
-def update(tip: StockTip) -> None:
+_UPDATE_ANALYST_SQL = """UPDATE stock_tips SET
+    analyst_action=?, analyst_target=?, analyst_count=?, analyst_updated=?
+    WHERE id=?"""
+
+
+def update(tip: StockTip, *, analyst_fetched: bool = False) -> None:
+    """Update the user's own fields of a tip.
+
+    The analyst columns are written only when ``analyst_fetched`` says `tip`
+    carries a fresh fetch. Otherwise its copy dates from when the edit dialog was
+    opened, and writing it back would undo a refresh that finished since.
+    """
     with get_connection() as conn:
         conn.execute(
-            """UPDATE stock_tips SET
-               ticker=?, action=?, target_price=?, confidence=?, notes=?,
-               analyst_action=?, analyst_target=?, analyst_count=?, analyst_updated=?
-               WHERE id=?""",
-            (tip.ticker, tip.action, tip.target_price, tip.confidence, tip.notes,
-             tip.analyst_action, tip.analyst_target, tip.analyst_count,
-             tip.analyst_updated, tip.id),
+            "UPDATE stock_tips SET ticker=?, action=?, target_price=?, confidence=?, notes=?"
+            " WHERE id=?",
+            (tip.ticker, tip.action, tip.target_price, tip.confidence, tip.notes, tip.id),
         )
+        if analyst_fetched:
+            conn.execute(_UPDATE_ANALYST_SQL, (
+                tip.analyst_action, tip.analyst_target, tip.analyst_count,
+                tip.analyst_updated, tip.id,
+            ))
 
 
-def update_analyst_data(tip_id: int, action: str | None, target: float | None,
+def update_analyst_data(tip_id: int, action: str | None, target: Decimal | float | None,
                         count: int | None, updated: str) -> None:
     with get_connection() as conn:
-        conn.execute(
-            """UPDATE stock_tips SET
-               analyst_action=?, analyst_target=?, analyst_count=?, analyst_updated=?
-               WHERE id=?""",
-            (action, target, count, updated, tip_id),
-        )
+        conn.execute(_UPDATE_ANALYST_SQL, (action, target, count, updated, tip_id))
 
 
 def delete(tip_id: int) -> None:

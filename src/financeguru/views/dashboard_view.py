@@ -8,8 +8,10 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from financeguru.budget import BillDue, bills_carried_over, bills_due
 from financeguru.money import ZERO
 from financeguru.repositories import bills as bill_repo
+from financeguru.repositories import goals as goal_repo
 from financeguru.repositories import payments as payment_repo
 from financeguru.views._table import center, money, right
 
@@ -35,6 +37,8 @@ class DashboardView(QWidget):
         self._bills_table = QTableWidget(0, 4)
         self._bills_table.setHorizontalHeaderLabels(["Name", "Amount", "Due Day", "Status"])
         self._bills_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        # Wide enough for "Overdue (Dec 2026) — $1,200.00 left" on one line.
+        self._bills_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self._bills_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._bills_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._bills_table.setAlternatingRowColors(True)
@@ -58,38 +62,15 @@ class DashboardView(QWidget):
 
     def refresh(self) -> None:
         today = date.today()
-        paid_ids = payment_repo.get_paid_bill_ids_for_month(today.year, today.month)
-        # Monthly bills are due every month; yearly bills in their due_month;
-        # one-time bills only in their exact due_year/due_month (see
-        # Bill.is_due_in).
-        active = [b for b in bill_repo.get_all() if b.is_active]
-        bills = [b for b in active if b.is_due_in(today.year, today.month)]
-
-        # Carried-over rows: yearly/one-time bills whose most recent due
-        # cycle passed unpaid (see Bill.overdue_carryover_start).
-        latest_paid = payment_repo.latest_paid_dates()
-        carried = []
-        for b in active:
-            cycle_start = b.overdue_carryover_start(today.year, today.month)
-            if cycle_start is None:
-                continue
-            if b.recurrence == "one-time":
-                # One-time bills are paid once — any payment ever (even one
-                # made early) settles them.
-                unpaid = b.id not in latest_paid
-            else:
-                # Yearly: a payment from a previous year's cycle must not
-                # satisfy this year's, so require one on/after cycle start.
-                unpaid = latest_paid.get(b.id, "") < cycle_start
-            if unpaid:
-                carried.append((b, cycle_start))
+        bills = bill_repo.get_all()
+        paid_by_bill = payment_repo.paid_by_bill_and_month()
+        due_now = bills_due(bills, goal_repo.get_all(), paid_by_bill, today.year, today.month)
+        # Yearly/one-time bills whose most recent due cycle passed unpaid.
+        carried = bills_carried_over(bills, paid_by_bill, today.year, today.month)
 
         self._month_label.setText(today.strftime("%B %Y"))
         self._bills_table.setSortingEnabled(False)
-        self._bills_table.setRowCount(len(bills) + len(carried))
-
-        total = ZERO
-        paid = ZERO
+        self._bills_table.setRowCount(len(due_now) + len(carried))
 
         # A bill's due_day (1-31) may exceed the number of days in the
         # month actually being evaluated (e.g. due_day=31 from a goal
@@ -99,58 +80,44 @@ class DashboardView(QWidget):
         # never flagged due/overdue.
         last_day_this_month = calendar.monthrange(today.year, today.month)[1]
 
-        for row, bill in enumerate(bills):
-            is_paid = bill.id in paid_ids
-            effective_due_day = min(bill.due_day, last_day_this_month)
-            is_overdue = not is_paid and effective_due_day < today.day
-
-            if is_paid:
-                status = "Paid ✓"
-                color = _GREEN
-            elif is_overdue:
-                status = "Overdue"
-                color = _RED
+        for row, due in enumerate(due_now):
+            effective_due_day = min(due.bill.due_day, last_day_this_month)
+            if due.settled:
+                status, color = "Paid ✓", _GREEN
+            elif effective_due_day < today.day:
+                status, color = "Overdue", _RED
             else:
                 status = f"Due on {effective_due_day}"
                 color = _ORANGE if effective_due_day == today.day else None
+            self._set_row(row, due, center(str(effective_due_day), effective_due_day), status, color)
 
-            amount_item = right(money(bill.amount), float(bill.amount))
-            due_item = center(str(effective_due_day), effective_due_day)
-            status_item = center(status)
-
-            if color:
-                for item in (amount_item, due_item, status_item):
-                    item.setForeground(color)
-
-            self._bills_table.setItem(row, 0, QTableWidgetItem(bill.name))
-            self._bills_table.setItem(row, 1, amount_item)
-            self._bills_table.setItem(row, 2, due_item)
-            self._bills_table.setItem(row, 3, status_item)
-
-            total += bill.amount
-            if is_paid:
-                paid += bill.amount
-
-        for offset, (bill, cycle_start) in enumerate(carried):
-            row = len(bills) + offset
-            month_abbr = date(int(cycle_start[:4]), int(cycle_start[5:7]), 1).strftime("%b")
-
-            amount_item = right(money(bill.amount), float(bill.amount))
-            due_item = center(f"{month_abbr} {bill.due_day}", bill.due_day)
-            status_item = center(f"Overdue ({month_abbr})")
-
-            for item in (amount_item, due_item, status_item):
-                item.setForeground(_RED)
-
-            self._bills_table.setItem(row, 0, QTableWidgetItem(bill.name))
-            self._bills_table.setItem(row, 1, amount_item)
-            self._bills_table.setItem(row, 2, due_item)
-            self._bills_table.setItem(row, 3, status_item)
-
-            total += bill.amount
-
+        for offset, (due, (year, month)) in enumerate(carried):
+            day = min(due.bill.due_day, calendar.monthrange(year, month)[1])
+            when = date(year, month, day)
+            label = when.strftime("%b") if year == today.year else when.strftime("%b %Y")
+            due_text = f"{when:%b} {day}" if year == today.year else f"{when:%b} {day}, {year}"
+            self._set_row(
+                len(due_now) + offset, due, center(due_text, day), f"Overdue ({label})", _RED
+            )
         self._bills_table.setSortingEnabled(True)
-        remaining = total - paid
+
+        dues = due_now + [due for due, _ in carried]
+        total = sum((due.amount for due in dues), ZERO)
+        paid = sum((due.paid or ZERO for due in dues), ZERO)
+        remaining = sum((due.remaining for due in dues), ZERO)
         self._lbl_total.setText(f"Total Bills\n{money(total)}")
         self._lbl_paid.setText(f"Paid\n{money(paid)}")
         self._lbl_remaining.setText(f"Remaining\n{money(remaining)}")
+
+    def _set_row(self, row: int, due: BillDue, due_item: QTableWidgetItem, status: str, color) -> None:
+        if due.paid and not due.settled:
+            status += f" — {money(due.remaining)} left"
+        amount_item = right(money(due.amount), float(due.amount))
+        status_item = center(status)
+        if color:
+            for item in (amount_item, due_item, status_item):
+                item.setForeground(color)
+        self._bills_table.setItem(row, 0, QTableWidgetItem(due.bill.name))
+        self._bills_table.setItem(row, 1, amount_item)
+        self._bills_table.setItem(row, 2, due_item)
+        self._bills_table.setItem(row, 3, status_item)

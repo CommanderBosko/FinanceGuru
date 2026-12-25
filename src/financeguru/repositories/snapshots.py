@@ -6,10 +6,10 @@ completed price refresh, upserting the current calendar day's row (last write
 of the day wins). Gaps on days the app never launches are expected; the series
 is per-machine, like the database itself.
 
-Deleting a goal cascade-deletes its linked bill and that bill's payments, so an
-achieved goal's contributions drop out of *future* snapshots (the set-aside
-cash was presumably spent on the goal); rows already written are history and
-keep their values.
+Deleting a goal keeps its contributions in the payment history but unlinks them,
+so an achieved goal drops out of *future* snapshots (the set-aside cash was
+presumably spent on the goal); rows already written are history and keep their
+values.
 """
 
 from datetime import date

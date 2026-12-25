@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from financeguru.budget import bill_due, cycle_for, month_key
 from financeguru.models.bill import Bill
 from financeguru.models.goal import Goal
 from financeguru.models.payment import Payment
@@ -15,7 +16,9 @@ from financeguru.repositories import notes as note_repo
 from financeguru.repositories import payments as payment_repo
 from financeguru.views.bill_dialog import BillDialog
 from financeguru.views.context_menu import attach_row_menu
-from financeguru.views._table import center, money, right
+from financeguru.views._table import (
+    center, money, repopulating, right, selected_record, setup_record_table,
+)
 
 MonthKey = tuple[int, int] | None
 
@@ -111,7 +114,7 @@ class BillsView(QWidget):
         self._table = QTableWidget(0, 5)
         self._table.setHorizontalHeaderLabels(["Name", "Amount", "Due Day", "Recurrence", "Active"])
         self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        setup_record_table(self._table)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setAlternatingRowColors(True)
         self._table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
@@ -183,26 +186,19 @@ class BillsView(QWidget):
         key = self._current_key
         self._bills = [b for b in all_bills if _visible_in_month(b, key, goal_starts)]
 
-        self._table.setSortingEnabled(False)
-        self._table.setRowCount(len(self._bills))
-        for row, bill in enumerate(self._bills):
-            amount_item = right(money(bill.amount), float(bill.amount))
-            due_item = center(str(bill.due_day), bill.due_day)
-            name_item = QTableWidgetItem(bill.name)
-            name_item.setData(Qt.ItemDataRole.UserRole, bill)
-            self._table.setItem(row, 0, name_item)
-            self._table.setItem(row, 1, amount_item)
-            self._table.setItem(row, 2, due_item)
-            self._table.setItem(row, 3, QTableWidgetItem(bill.recurrence.capitalize()))
-            self._table.setItem(row, 4, QTableWidgetItem("Yes" if bill.is_active else "No"))
-        self._table.setSortingEnabled(True)
+        with repopulating(self._table):
+            self._table.setRowCount(len(self._bills))
+            for row, bill in enumerate(self._bills):
+                name_item = QTableWidgetItem(bill.name)
+                name_item.setData(Qt.ItemDataRole.UserRole, bill)
+                self._table.setItem(row, 0, name_item)
+                self._table.setItem(row, 1, right(money(bill.amount), float(bill.amount)))
+                self._table.setItem(row, 2, center(str(bill.due_day), bill.due_day))
+                self._table.setItem(row, 3, QTableWidgetItem(bill.recurrence.capitalize()))
+                self._table.setItem(row, 4, QTableWidgetItem("Yes" if bill.is_active else "No"))
 
     def _selected_bill(self) -> Bill | None:
-        row = self._table.currentRow()
-        if row < 0 or not self._table.selectedItems():
-            return None
-        item = self._table.item(row, 0)
-        return item.data(Qt.ItemDataRole.UserRole) if item else None
+        return selected_record(self._table)
 
     def _on_selection_changed(self) -> None:
         enabled = bool(self._table.selectedItems())
@@ -285,12 +281,40 @@ class BillsView(QWidget):
         bill = self._selected_bill()
         if bill is None:
             return
+        today = date.today()
+        # The month on screen is the one being paid; under "All" it's an overdue
+        # cycle if there is one, else the closest to today.
+        paid = payment_repo.paid_by_bill_and_month()
+        cycle = self._current_key or cycle_for(bill, today, paid.get(bill.id, {}))
+        month_name = date(*cycle, 1).strftime("%B %Y")
+        goal = next((g for g in goal_repo.get_all() if g.bill_id == bill.id), None)
+        due = bill_due(bill, goal, paid, *cycle)
+
+        amount = due.remaining
+        if due.settled or amount <= 0:
+            reason = (
+                f"already has {money(due.paid)} paid for {month_name}" if due.settled
+                else f"doesn't need a payment for {month_name}"
+            )
+            answer = QMessageBox.question(
+                self, "Already Paid",
+                f"'{bill.name}' {reason}.\n\nRecord another {money(bill.amount)} payment anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            amount = bill.amount
+
         payment_repo.add(Payment(
             bill_id=bill.id,
-            amount=bill.amount,
-            paid_date=date.today().isoformat(),
+            amount=amount,
+            paid_date=today.isoformat(),
+            for_month=month_key(*cycle),
+            in_full=True,
         ))
         QMessageBox.information(
             self, "Payment Recorded",
-            f"'{bill.name}' marked as paid on {date.today().strftime('%B %d, %Y')}."
+            f"Recorded {money(amount)} for '{bill.name}' ({month_name}), "
+            f"paid on {today.strftime('%B %d, %Y')}."
         )

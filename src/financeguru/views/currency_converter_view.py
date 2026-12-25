@@ -13,7 +13,7 @@ from financeguru.currencies import (
 )
 from financeguru.models.currency_rates import CurrencyRates
 from financeguru.money import cents
-from financeguru.rates import RatesFetcher, stop_fetcher
+from financeguru.rates import RatesFetcher, cancel_fetcher, stop_fetcher
 from financeguru.repositories import currency_rates as rates_repo
 from financeguru.repositories import preferences as prefs_repo
 
@@ -24,12 +24,26 @@ _PREF_AMOUNT = "currency_converter.amount"
 _DEFAULT_AMOUNT = Decimal("100.00")
 
 
+def _format_rate(rate: Decimal) -> str:
+    """Four decimals, or four significant digits for a rate below 0.1.
+
+    A fixed four decimals turned e.g. rupiah to pounds (0.0000454) into 0.0000.
+    """
+    places = 4 if rate >= Decimal("0.1") else 3 - rate.adjusted()
+    return f"{rate:.{places}f}"
+
+
 class CurrencyConverterView(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._rates: dict[str, Decimal] = {}
         self._rates_date: str = ""
         self._fetcher: RatesFetcher | None = None
+        # Outcome of the latest fetch, kept apart from the label it is shown in:
+        # refresh() re-renders the label on every visit to this tab, which must
+        # not lose the fact that the launch-time fetch failed.
+        self._fetching = False
+        self._fetch_error: str | None = None
 
         layout = QVBoxLayout(self)
 
@@ -84,6 +98,7 @@ class CurrencyConverterView(QWidget):
         # itself or recompute against an empty rate table.
         self._load_preferences()
         self._load_cached_rates()
+        self._render_status()
         self._recompute()
 
         self._amount.valueChanged.connect(self._on_input_changed)
@@ -145,11 +160,20 @@ class CurrencyConverterView(QWidget):
         if cached is not None:
             self._rates = cached.rates
             self._rates_date = cached.fetched_at
-            self._status.setText(f"Rates as of {self._rates_date}")
-        else:
-            self._status.setText("Fetching latest rates…")
 
     # ---- fetch ----
+
+    def _render_status(self) -> None:
+        if self._fetching:
+            text = "Fetching latest rates…"
+        elif self._fetch_error is None:
+            text = f"Rates as of {self._rates_date}" if self._rates else ""
+        elif self._rates:
+            text = f"Offline — showing rates as of {self._rates_date}"
+        else:
+            text = self._fetch_error
+        self._status.setText(text)
+        self._refresh_btn.setEnabled(not self._fetching)
 
     def _fetch_rates(self, force: bool) -> None:
         if self._fetcher is not None and self._fetcher.isRunning():
@@ -160,8 +184,8 @@ class CurrencyConverterView(QWidget):
             return
         if self._fetcher is not None:
             self._fetcher.deleteLater()
-        self._status.setText("Fetching latest rates…")
-        self._refresh_btn.setEnabled(False)
+        self._fetching = True
+        self._render_status()
         fetcher = RatesFetcher(PIVOT_BASE, self)
         self._fetcher = fetcher
         fetcher.rates_ready.connect(self._on_rates_ready)
@@ -169,10 +193,11 @@ class CurrencyConverterView(QWidget):
         fetcher.start()
 
     def _on_rates_ready(self, rates: dict, rate_date: str) -> None:
-        # Re-enabled here (rather than on the fetcher's `finished` signal) so
-        # the button's state follows the outcome we actually handle, not a
-        # second QThread-level signal that success/error already implies.
-        self._refresh_btn.setEnabled(True)
+        # The state (and with it the Refresh button) changes here rather than on
+        # the fetcher's `finished` signal, so it follows the outcome we actually
+        # handle, not a second QThread-level signal that success/error implies.
+        self._fetching = False
+        self._fetch_error = None
         self._rates = rates
         self._rates_date = rate_date or date.today().isoformat()
         try:
@@ -182,17 +207,14 @@ class CurrencyConverterView(QWidget):
             # update the UI even if persisting it (disk full, locked file on
             # these multi-user machines) fails.
             traceback.print_exc(file=sys.stderr)
-        self._status.setText(f"Rates as of {self._rates_date}")
+        self._render_status()
         self._recompute()
 
     def _on_fetch_error(self, message: str) -> None:
-        self._refresh_btn.setEnabled(True)
-        if self._rates:
-            self._status.setText(f"Offline — showing rates as of {self._rates_date}")
-        else:
-            self._status.setText(message)
-            self._result.setText("—")
-            self._rate_label.setText("")
+        self._fetching = False
+        self._fetch_error = message
+        self._render_status()
+        self._recompute()
 
     # ---- conversion ----
 
@@ -217,18 +239,30 @@ class CurrencyConverterView(QWidget):
     def _recompute(self) -> None:
         from_code = self._from_combo.currentData()
         to_code = self._to_combo.currentData()
-        if not from_code or not to_code or from_code not in self._rates or to_code not in self._rates:
+        missing = [c for c in dict.fromkeys((from_code, to_code)) if c not in self._rates]
+        if missing:
             self._result.setText("—")
-            self._rate_label.setText("")
+            # With no table at all the status line already says why.
+            self._rate_label.setText(
+                f"No rate published for {' or '.join(missing)}" if self._rates else ""
+            )
             return
-        rate = self._rates[to_code] / self._rates[from_code]
-        raw = Decimal(str(self._amount.value())) * rate
-        if to_code in ZERO_DECIMAL_CURRENCIES:
-            converted = raw.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-            self._result.setText(f"{converted:,.0f} {to_code}")
-        else:
-            self._result.setText(f"{cents(raw):,.2f} {to_code}")
-        self._rate_label.setText(f"1 {from_code} = {rate.quantize(Decimal('0.0001'))} {to_code}")
+        try:
+            rate = self._rates[to_code] / self._rates[from_code]
+            raw = Decimal(str(self._amount.value())) * rate
+            if to_code in ZERO_DECIMAL_CURRENCIES:
+                converted = raw.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+                result = f"{converted:,.0f} {to_code}"
+            else:
+                result = f"{cents(raw):,.2f} {to_code}"
+        except ArithmeticError:
+            # A finite but absurd rate overflows Decimal's precision. This runs
+            # while the main window is being built, so it must not raise.
+            self._result.setText("—")
+            self._rate_label.setText(f"No usable rate from {from_code} to {to_code}")
+            return
+        self._result.setText(result)
+        self._rate_label.setText(f"1 {from_code} = {_format_rate(rate)} {to_code}")
 
     # ---- MainWindow contract ----
 
@@ -240,7 +274,12 @@ class CurrencyConverterView(QWidget):
         # this tab showing pre-restore selections against post-restore data.
         self._load_preferences()
         self._load_cached_rates()
+        self._render_status()
         self._recompute()
+
+    def cancel_threads(self) -> None:
+        # Called by MainWindow.closeEvent on every view before it waits on any.
+        cancel_fetcher(self._fetcher)
 
     def stop_threads(self) -> None:
         # Called by MainWindow.closeEvent on quit; this view is nested in a

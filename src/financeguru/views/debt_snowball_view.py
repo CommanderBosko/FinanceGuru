@@ -1,3 +1,5 @@
+from datetime import date
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox, QDoubleSpinBox, QFrame, QGroupBox, QHBoxLayout, QHeaderView,
@@ -6,9 +8,12 @@ from PySide6.QtWidgets import (
 )
 
 from financeguru.models.debt import Debt
+from financeguru.money import MAX_AMOUNT
 from financeguru.repositories import debts as debt_repo
 from financeguru.snowball import PayoffPlan, calculate, payoff_date
-from financeguru.views._table import center, money, right
+from financeguru.views._table import (
+    center, money, repopulating, right, selected_record, setup_record_table,
+)
 from financeguru.views.context_menu import attach_row_menu
 from financeguru.views.debt_dialog import DebtDialog
 
@@ -18,11 +23,19 @@ _COLS_LUMP = ["Month", "Date", "Amount"]
 _MAX_MONTHS = 600  # 50-year cap, matches snowball simulation limit
 
 
+def _duration(months: int) -> str:
+    yrs, mos = divmod(months, 12)
+    return f"{yrs}y {mos}m" if yrs else f"{mos} month{'s' if mos != 1 else ''}"
+
+
 class DebtSnowballView(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._debts: list[Debt] = []
+        # The results on screen and the inputs they were computed from; both
+        # empty until Calculate is pressed. See _update_results.
         self._plans: dict[str, PayoffPlan] = {}
+        self._plan_inputs: tuple | None = None
         self._lump_sums: list[tuple[int, float]] = []  # (month, amount)
 
         # ── Top controls ──────────────────────────────────────────────────
@@ -39,7 +52,7 @@ class DebtSnowballView(QWidget):
 
         extra_label = QLabel("Extra monthly payment:")
         self._extra = QDoubleSpinBox()
-        self._extra.setRange(0, 99_999)
+        self._extra.setRange(0, MAX_AMOUNT)
         self._extra.setDecimals(2)
         self._extra.setPrefix("$")
         self._extra.setValue(0)
@@ -52,7 +65,7 @@ class DebtSnowballView(QWidget):
         self._debt_table = QTableWidget(0, len(_COLS_DEBT))
         self._debt_table.setHorizontalHeaderLabels(_COLS_DEBT)
         self._debt_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        self._debt_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        setup_record_table(self._debt_table)
         self._debt_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._debt_table.setAlternatingRowColors(True)
         self._debt_table.setMaximumHeight(200)
@@ -75,7 +88,7 @@ class DebtSnowballView(QWidget):
         entry.addSpacing(12)
         entry.addWidget(QLabel("Amount:"))
         self._lump_amount = QDoubleSpinBox()
-        self._lump_amount.setRange(0, 9_999_999)
+        self._lump_amount.setRange(0, MAX_AMOUNT)
         self._lump_amount.setDecimals(2)
         self._lump_amount.setPrefix("$")
         entry.addWidget(self._lump_amount)
@@ -87,7 +100,7 @@ class DebtSnowballView(QWidget):
         self._lump_table = QTableWidget(0, len(_COLS_LUMP))
         self._lump_table.setHorizontalHeaderLabels(_COLS_LUMP)
         self._lump_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self._lump_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        setup_record_table(self._lump_table)
         self._lump_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._lump_table.setAlternatingRowColors(True)
         self._lump_table.setMaximumHeight(140)
@@ -129,7 +142,7 @@ class DebtSnowballView(QWidget):
         selector_bar.addStretch()
         schedule_layout.addLayout(selector_bar)
         self._schedule_table = QTableWidget(0, 0)
-        self._schedule_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        setup_record_table(self._schedule_table)
         self._schedule_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._schedule_table.setAlternatingRowColors(True)
         schedule_layout.addWidget(self._schedule_table)
@@ -158,6 +171,7 @@ class DebtSnowballView(QWidget):
         self._btn_edit.clicked.connect(self._on_edit)
         self._btn_delete.clicked.connect(self._on_delete)
         self._btn_calc.clicked.connect(self._on_calculate)
+        self._extra.valueChanged.connect(self._update_results)
         self._debt_table.itemSelectionChanged.connect(self._on_selection_changed)
         self._debt_table.doubleClicked.connect(self._on_edit)
         attach_row_menu(self._debt_table, [
@@ -186,7 +200,7 @@ class DebtSnowballView(QWidget):
         table = QTableWidget(0, len(_COLS_RESULT))
         table.setHorizontalHeaderLabels(_COLS_RESULT)
         table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        setup_record_table(table)
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table.setAlternatingRowColors(True)
         summary = QLabel()
@@ -212,26 +226,22 @@ class DebtSnowballView(QWidget):
     def _load(self) -> None:
         self._debts = debt_repo.get_all()
         self._render_debt_table()
+        self._update_results()
 
     def _render_debt_table(self) -> None:
-        self._debt_table.setSortingEnabled(False)
-        self._debt_table.setRowCount(len(self._debts))
-        for row, debt in enumerate(self._debts):
-            name_item = QTableWidgetItem(debt.name)
-            name_item.setData(Qt.ItemDataRole.UserRole, debt)
-            self._debt_table.setItem(row, 0, name_item)
-            self._debt_table.setItem(row, 1, right(money(debt.balance), float(debt.balance)))
-            self._debt_table.setItem(row, 2, right(f"{debt.interest_rate:.2f}%", float(debt.interest_rate)))
-            self._debt_table.setItem(row, 3, right(money(debt.minimum_payment), float(debt.minimum_payment)))
-            self._debt_table.setItem(row, 4, QTableWidgetItem(debt.notes or ""))
-        self._debt_table.setSortingEnabled(True)
+        with repopulating(self._debt_table):
+            self._debt_table.setRowCount(len(self._debts))
+            for row, debt in enumerate(self._debts):
+                name_item = QTableWidgetItem(debt.name)
+                name_item.setData(Qt.ItemDataRole.UserRole, debt)
+                self._debt_table.setItem(row, 0, name_item)
+                self._debt_table.setItem(row, 1, right(money(debt.balance), float(debt.balance)))
+                self._debt_table.setItem(row, 2, right(f"{debt.interest_rate:.2f}%", float(debt.interest_rate)))
+                self._debt_table.setItem(row, 3, right(money(debt.minimum_payment), float(debt.minimum_payment)))
+                self._debt_table.setItem(row, 4, QTableWidgetItem(debt.notes or ""))
 
     def _selected_debt(self) -> Debt | None:
-        row = self._debt_table.currentRow()
-        if row < 0 or not self._debt_table.selectedItems():
-            return None
-        item = self._debt_table.item(row, 0)
-        return item.data(Qt.ItemDataRole.UserRole) if item else None
+        return selected_record(self._debt_table)
 
     # ── Slots ─────────────────────────────────────────────────────────────
 
@@ -254,35 +264,34 @@ class DebtSnowballView(QWidget):
         self._lump_sums.sort(key=lambda ls: ls[0])
         self._lump_amount.setValue(0)
         self._render_lump_table()
+        self._update_results()
 
     def _on_remove_lump(self) -> None:
-        row = self._lump_table.currentRow()
-        if row < 0 or not self._lump_table.selectedItems():
-            return
-        item = self._lump_table.item(row, 0)
-        entry = item.data(Qt.ItemDataRole.UserRole) if item else None
+        entry = selected_record(self._lump_table)
         if entry in self._lump_sums:
             self._lump_sums.remove(entry)
             self._render_lump_table()
+            self._update_results()
 
     def _on_lump_selection_changed(self) -> None:
         self._btn_remove_lump.setEnabled(bool(self._lump_table.selectedItems()))
 
     def _render_lump_table(self) -> None:
-        self._lump_table.setSortingEnabled(False)
-        self._lump_table.setRowCount(len(self._lump_sums))
-        for row, entry in enumerate(self._lump_sums):
-            month, amount = entry
-            # Date is a strictly increasing function of month, so the month
-            # number itself is a valid sort key for the Date column too.
-            month_item = center(f"Month {month}", month)
-            month_item.setData(Qt.ItemDataRole.UserRole, entry)
-            date_item = center(payoff_date(month), month)
-            amount_item = right(money(amount), float(amount))
-            self._lump_table.setItem(row, 0, month_item)
-            self._lump_table.setItem(row, 1, date_item)
-            self._lump_table.setItem(row, 2, amount_item)
-        self._lump_table.setSortingEnabled(True)
+        # Entries are plain (month, amount) tuples with no id, so a re-render
+        # deliberately leaves nothing selected.
+        with repopulating(self._lump_table):
+            self._lump_table.setRowCount(len(self._lump_sums))
+            for row, entry in enumerate(self._lump_sums):
+                month, amount = entry
+                # Date is a strictly increasing function of month, so the month
+                # number itself is a valid sort key for the Date column too.
+                month_item = center(f"Month {month}", month)
+                month_item.setData(Qt.ItemDataRole.UserRole, entry)
+                date_item = center(payoff_date(month), month)
+                amount_item = right(money(amount), float(amount))
+                self._lump_table.setItem(row, 0, month_item)
+                self._lump_table.setItem(row, 1, date_item)
+                self._lump_table.setItem(row, 2, amount_item)
 
     def _on_add(self) -> None:
         dialog = DebtDialog(self)
@@ -316,12 +325,39 @@ class DebtSnowballView(QWidget):
         if not self._debts:
             QMessageBox.information(self, "No Debts", "Add at least one debt to calculate.")
             return
-        extra = self._extra.value()
-        snowball, avalanche = calculate(self._debts, extra, self._lump_sums)
+        self._show_results()
+
+    def _update_results(self) -> None:
+        """Bring results already on screen back in step with their inputs.
+
+        Called after anything they depend on changes. Never opens the panel by
+        itself — that stays the Calculate button's job.
+        """
+        if not self._plans:
+            return
+        if self._debts:
+            self._show_results()
+            return
+        self._plans = {}
+        self._plan_inputs = None
+        self._render_schedule()
+        self._results_frame.setVisible(False)
+
+    def _show_results(self) -> None:
+        # refresh() runs on every tab switch, so skip the rebuild (up to 600
+        # schedule rows) when nothing changed. Today's month is an input too:
+        # every payoff date is relative to it.
+        today = date.today()
+        inputs = (list(self._debts), self._extra.value(), list(self._lump_sums),
+                  (today.year, today.month))
+        if self._plans and inputs == self._plan_inputs:
+            return
+        snowball, avalanche = calculate(self._debts, self._extra.value(), self._lump_sums)
         self._fill_result_panel(self._snowball_box, snowball)
         self._fill_result_panel(self._avalanche_box, avalanche)
         self._fill_comparison(snowball, avalanche)
         self._plans = {"Snowball": snowball, "Avalanche": avalanche}
+        self._plan_inputs = inputs
         self._render_schedule()
         self._results_frame.setVisible(True)
 
@@ -332,6 +368,12 @@ class DebtSnowballView(QWidget):
             table.setRowCount(0)
             table.setColumnCount(0)
             return
+
+        # Auto-sized columns re-measure every row on each setItem, which takes
+        # seconds for a 600-month plan once the table is on screen — so size the
+        # columns once, after filling.
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
 
         headers = ["Month", "Date", *plan.debt_order, "Total"]
         table.setColumnCount(len(headers))
@@ -346,7 +388,6 @@ class DebtSnowballView(QWidget):
                 table.setItem(row, 2 + col, right(text))
             table.setItem(row, len(headers) - 1, right(money(m.total)))
 
-        header = table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -375,11 +416,34 @@ class DebtSnowballView(QWidget):
         )
 
     def _fill_comparison(self, snowball: PayoffPlan, avalanche: PayoffPlan) -> None:
+        # A capped plan's interest is just where the simulation stopped, so a
+        # difference between two of them isn't a saving.
+        if snowball.capped and avalanche.capped:
+            self._comparison.setText(
+                "Neither strategy clears these debts within 50 years — "
+                "increase the extra monthly payment."
+            )
+            return
+        if snowball.capped or avalanche.capped:
+            only = avalanche if snowball.capped else snowball
+            self._comparison.setText(
+                f"Only {only.strategy} clears these debts within 50 years "
+                f"({_duration(only.total_months)})."
+            )
+            return
+
         int_diff = snowball.total_interest - avalanche.total_interest
         mo_diff = snowball.total_months - avalanche.total_months
 
-        if abs(int_diff) < 1 and mo_diff == 0:
-            self._comparison.setText("Both strategies pay off your debt at the same time for the same total cost.")
+        # Under a dollar is rounding, not a reason to prefer either strategy.
+        if abs(int_diff) < 1:
+            if mo_diff == 0:
+                text = "Both strategies pay off your debt at the same time for the same total cost."
+            else:
+                faster = "Avalanche" if mo_diff > 0 else "Snowball"
+                text = (f"Both strategies cost the same  ·  {faster} pays off "
+                        f"{_duration(abs(mo_diff))} sooner")
+            self._comparison.setText(text)
             return
 
         if int_diff > 0:
@@ -393,7 +457,5 @@ class DebtSnowballView(QWidget):
 
         parts = [f"{winner} saves {money(saved)} in interest vs {loser}"]
         if months > 0:
-            yrs, mos = divmod(months, 12)
-            time_str = f"{yrs}y {mos}m" if yrs else f"{mos} month{'s' if mos != 1 else ''}"
-            parts.append(f"and pays off {time_str} sooner")
+            parts.append(f"and pays off {_duration(months)} sooner")
         self._comparison.setText("  ·  ".join(parts))

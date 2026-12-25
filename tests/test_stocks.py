@@ -1,7 +1,7 @@
 from decimal import Decimal
 
 from financeguru.models.stock import Stock
-from financeguru.repositories import stocks
+from financeguru.repositories import snapshots, stocks
 
 
 def test_add_and_round_trip():
@@ -70,3 +70,37 @@ def test_update_preserves_last_price():
     s = stocks.get_all()[0]
     assert s.last_price == Decimal("180")
     assert s.last_price_date == "2026-07-01"
+
+
+def _priced(ticker="MSFT") -> int:
+    sid = stocks.add(Stock(ticker=ticker, shares=Decimal("10"),
+                           purchase_price=Decimal("400"), purchase_date="2025-01-15"))
+    stocks.set_last_prices({ticker: Decimal("410")}, "2026-07-01")
+    return sid
+
+
+def test_changing_the_ticker_drops_the_old_tickers_price():
+    # Otherwise net-worth snapshots value F at MSFT's price until a refresh.
+    sid = _priced()
+    stocks.update(Stock(id=sid, ticker="F", shares=Decimal("10"),
+                        purchase_price=Decimal("12"), purchase_date="2025-01-15"))
+    s = stocks.get_all()[0]
+    assert s.ticker == "F"
+    assert s.last_price is None and s.last_price_date is None
+    assert snapshots.capture().stock_value == Decimal("120")
+
+
+def test_changing_only_the_tickers_case_keeps_the_price():
+    sid = _priced("msft")
+    stocks.update(Stock(id=sid, ticker="MSFT", shares=Decimal("10"),
+                        purchase_price=Decimal("400"), purchase_date="2025-01-15"))
+    s = stocks.get_all()[0]
+    assert (s.ticker, s.last_price, s.last_price_date) == ("MSFT", Decimal("410"), "2026-07-01")
+
+
+def test_clear_last_prices_only_touches_the_named_tickers():
+    _priced("VOD.L")
+    _priced("MSFT")
+    stocks.clear_last_prices(["VOD.L"])
+    assert {s.ticker: s.last_price for s in stocks.get_all()} == {
+        "VOD.L": None, "MSFT": Decimal("410")}

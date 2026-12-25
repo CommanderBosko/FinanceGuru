@@ -10,8 +10,9 @@ from decimal import Decimal
 import pytest
 
 from financeguru.models.bill import Bill
+from financeguru.models.goal import Goal
 from financeguru.models.payment import Payment
-from financeguru.repositories import bills, payments
+from financeguru.repositories import bills, goals, payments
 
 
 @pytest.fixture(autouse=True)
@@ -205,3 +206,64 @@ def test_monthly_bills_keep_existing_behavior(qapp):
     assert view._lbl_total.text() == "Total Bills\n$1,280.00"
     assert view._lbl_paid.text() == "Paid\n$80.00"
     assert view._lbl_remaining.text() == "Remaining\n$1,200.00"
+
+
+def test_a_bill_paid_before_its_month_is_not_overdue(qapp):
+    rent = bills.add(Bill(name="Rent", amount=Decimal("1200.00"), due_day=1))
+    insurance = bills.add(Bill(name="Insurance", amount=Decimal("900.00"), due_day=1,
+                               due_month=3, recurrence="yearly"))
+    roof = bills.add(Bill(name="Roof", amount=Decimal("500.00"), due_day=10,
+                          due_month=7, due_year=2026, recurrence="one-time"))
+    payments.add(Payment(amount=Decimal("1200"), paid_date="2026-06-30", bill_id=rent,
+                         for_month="2026-07"))
+    payments.add(Payment(amount=Decimal("900"), paid_date="2026-02-27", bill_id=insurance,
+                         for_month="2026-03"))
+    payments.add(Payment(amount=Decimal("500"), paid_date="2026-06-29", bill_id=roof))
+
+    view = _make_view()
+    assert _rows(view) == {"Rent": ("1", "Paid ✓"), "Roof": ("10", "Paid ✓")}
+    assert view._lbl_remaining.text() == "Remaining\n$0.00"
+
+
+def test_a_partial_payment_is_not_shown_as_paid(qapp):
+    rent = bills.add(Bill(name="Rent", amount=Decimal("1200.00"), due_day=1))
+    payments.add(Payment(amount=Decimal("100"), paid_date="2026-07-01", bill_id=rent))
+
+    view = _make_view()
+    assert _rows(view)["Rent"] == ("1", "Overdue — $1,100.00 left")
+    assert view._lbl_paid.text() == "Paid\n$100.00"
+    assert view._lbl_remaining.text() == "Remaining\n$1,100.00"
+
+    payments.add(Payment(amount=Decimal("1100"), paid_date="2026-07-10", bill_id=rent))
+    view.refresh()
+    assert _rows(view)["Rent"] == ("1", "Paid ✓")
+
+
+def _add_goal(start: str, target: str) -> int:
+    _, bill_id = goals.add_with_bill(
+        Goal(name="Laptop", price=Decimal("300"), start_date=start, target_date=target),
+        Bill(name="Laptop", amount=Decimal("100"), due_day=30, category="Savings"),
+    )
+    return bill_id
+
+
+def test_a_goal_that_has_not_started_is_not_billed(qapp):
+    _add_goal("2026-09-01", "2026-11-30")
+    assert _rows(_make_view()) == {}
+
+
+def test_a_funded_goal_is_no_longer_billed(qapp):
+    bill_id = _add_goal("2026-04-01", "2026-06-30")
+    view = _make_view()
+    assert "Laptop" in _rows(view)
+
+    payments.add(Payment(amount=Decimal("300"), paid_date="2026-06-10", bill_id=bill_id))
+    view.refresh()
+    assert _rows(view) == {}
+    assert view._lbl_total.text() == "Total Bills\n$0.00"
+
+
+def test_a_carried_over_due_date_is_a_real_one(qapp):
+    bills.add(Bill(name="Roof", amount=Decimal("500.00"), due_day=31,
+                   due_month=2, due_year=2025, recurrence="one-time"))
+    assert _rows(_make_view())["Roof"] == ("Feb 28, 2025", "Overdue (Feb 2025)")

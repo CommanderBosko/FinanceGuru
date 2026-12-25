@@ -21,9 +21,11 @@ from PySide6.QtWidgets import QMessageBox
 from financeguru.models.bill import Bill
 from financeguru.models.goal import Goal
 from financeguru.models.note import Note
+from financeguru.models.payment import Payment
 from financeguru.repositories import bills as bill_repo
 from financeguru.repositories import goals as goal_repo
 from financeguru.repositories import notes as note_repo
+from financeguru.repositories import payments as payment_repo
 from financeguru.views.bills_view import BillsView
 
 
@@ -311,3 +313,87 @@ def test_add_edit_delete_emit_data_changed(view, monkeypatch):
     view._on_delete()
 
     assert calls == [1]
+
+
+# ── Mark Paid ───────────────────────────────────────────────────────────────
+
+def _select(view, name: str) -> None:
+    view._table.selectRow(
+        next(r for r in range(view._table.rowCount()) if view._table.item(r, 0).text() == name)
+    )
+
+
+def _mark_paid(view, monkeypatch, answer=QMessageBox.StandardButton.No) -> list[str]:
+    """Click Mark Paid; returns the text of any "already paid" question."""
+    asked = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or answer)
+    view._on_pay()
+    return asked
+
+
+def _paid() -> list[tuple]:
+    return [(p["bill_name"], p["for_month"], p["amount"]) for p in payment_repo.get_all()]
+
+
+def test_mark_paid_pays_the_selected_bill_after_rows_move(view, monkeypatch):
+    rent_id = bill_repo.add(Bill(name="Rent", amount=Decimal("1200"), due_day=1))
+    bill_repo.add(Bill(name="Netflix", amount=Decimal("15"), due_day=10))
+    view._refresh()
+    _select(view, "Rent")
+    # Moving Rent's due day reorders the table under the selection.
+    bill_repo.update(Bill(id=rent_id, name="Rent", amount=Decimal("1200"), due_day=28))
+    view._refresh()
+
+    _mark_paid(view, monkeypatch)
+    assert _paid() == [("Rent", "2026-06", Decimal("1200"))]
+
+
+def test_mark_paid_covers_the_month_on_screen(view, monkeypatch):
+    bill_repo.add(Bill(name="Rent", amount=Decimal("1200"), due_day=1))
+    view.select_month(2026, 5, strict=True)
+    _select(view, "Rent")
+    _mark_paid(view, monkeypatch)
+    assert _paid() == [("Rent", "2026-05", Decimal("1200"))]
+    assert payment_repo.get_all()[0]["paid_date"] == "2026-06-15"  # still paid today
+
+
+def test_mark_paid_asks_before_paying_twice(view, monkeypatch):
+    bill_repo.add(Bill(name="Rent", amount=Decimal("1200"), due_day=1))
+    view._refresh()
+    _select(view, "Rent")
+    assert _mark_paid(view, monkeypatch) == []
+    [question] = _mark_paid(view, monkeypatch)
+    assert "June 2026" in question
+    assert len(_paid()) == 1
+
+    _mark_paid(view, monkeypatch, QMessageBox.StandardButton.Yes)
+    assert len(_paid()) == 2
+
+
+def test_mark_paid_after_a_partial_payment_records_the_rest(view, monkeypatch):
+    rent_id = bill_repo.add(Bill(name="Rent", amount=Decimal("1200"), due_day=1))
+    payment_repo.add(Payment(amount=Decimal("100"), paid_date="2026-06-01", bill_id=rent_id))
+    view._refresh()
+    _select(view, "Rent")
+    assert _mark_paid(view, monkeypatch) == []
+    assert sorted(p["amount"] for p in payment_repo.get_all()) == [Decimal("100"), Decimal("1100")]
+
+
+def test_mark_paid_under_all_clears_an_overdue_yearly_bill(view, monkeypatch):
+    # In December next March is the closer due month, but last March is owed.
+    import financeguru.views.bills_view as bills_view
+
+    class _December(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 25)
+
+    monkeypatch.setattr(bills_view, "date", _December)
+    bill_repo.add(Bill(name="Insurance", amount=Decimal("600"), due_day=1, due_month=3,
+                       recurrence="yearly"))
+    view.select_all()
+    _select(view, "Insurance")
+    _mark_paid(view, monkeypatch)
+    assert _paid() == [("Insurance", "2026-03", Decimal("600"))]
+    assert payment_repo.get_all()[0]["in_full"] is True

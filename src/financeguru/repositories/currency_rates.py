@@ -1,11 +1,16 @@
 import json
-from decimal import Decimal
 
 from financeguru.db import get_connection
-from financeguru.models.currency_rates import CurrencyRates
+from financeguru.models.currency_rates import CurrencyRates, usable_rates
 
 
 def get_cached(base: str) -> CurrencyRates | None:
+    """The cached table for ``base``, or None if there is none that can be used.
+
+    The converter tab reads this while the main window is being built, so a
+    damaged row must look like an empty cache (it is re-fetched anyway) instead
+    of raising and stopping the whole app from opening.
+    """
     with get_connection() as conn:
         row = conn.execute(
             "SELECT * FROM currency_rates WHERE base=?", (base,)
@@ -24,10 +29,12 @@ def save(rates: CurrencyRates) -> None:
         )
 
 
-def _row_to_rates(row) -> CurrencyRates:
-    raw = json.loads(row["rates_json"])
-    return CurrencyRates(
-        base=row["base"],
-        rates={code: Decimal(value) for code, value in raw.items()},
-        fetched_at=row["fetched_at"],
-    )
+def _row_to_rates(row) -> CurrencyRates | None:
+    try:
+        raw = json.loads(row["rates_json"])
+    except ValueError:
+        return None
+    rates = usable_rates(raw) if isinstance(raw, dict) else {}
+    if not rates:
+        return None
+    return CurrencyRates(base=row["base"], rates=rates, fetched_at=row["fetched_at"])

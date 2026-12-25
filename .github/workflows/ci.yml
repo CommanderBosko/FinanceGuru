@@ -5,13 +5,19 @@ on:
     branches: [main]
   pull_request:
 
+# No job writes to the repository.
+permissions:
+  contents: read
+
+# Actions are pinned to full commit SHAs and the container to its digest: a tag
+# can be moved to different code, and these jobs build what users install.
 jobs:
   flake-check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: DeterminateSystems/nix-installer-action@v16
-      - uses: DeterminateSystems/magic-nix-cache-action@v9
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: DeterminateSystems/nix-installer-action@e50d5f73bfe71c2dd0aa4218de8f4afa59f8f81d # v16
+      - uses: DeterminateSystems/magic-nix-cache-action@6221693898146dc97e38ad0e013488a16477a4c4 # v9
       - run: nix flake check
 
   flatpak-check:
@@ -23,11 +29,11 @@ jobs:
     # deprecated in favor of flathub-infra, whose own docs recommend this
     # container image + --privileged setup).
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.10
+      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.10@sha256:eb4e751d184cce744b99746a9f08beb9c41e693e6129232064a5a1c2dd550693
       options: --privileged
     steps:
-      - uses: actions/checkout@v4
-      - uses: flathub-infra/flatpak-github-actions/flatpak-builder@933e9e8ca36e85046ebca8e211f0785c6becac40
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: flathub-infra/flatpak-github-actions/flatpak-builder@933e9e8ca36e85046ebca8e211f0785c6becac40 # untagged, 2025-04-24
         with:
           bundle: financeguru.flatpak
           manifest-path: packaging/flatpak/io.github.CommanderBosko.FinanceGuru.yml
@@ -35,9 +41,15 @@ jobs:
       - name: Launch under Xvfb to prove it actually starts
         run: |
           flatpak install --user --bundle -y financeguru.flatpak
+          # xcb, not offscreen: offscreen needs no display, so it would pass
+          # even if the platform plugin real users depend on were missing.
+          app_id=io.github.CommanderBosko.FinanceGuru
+          # The app also stays up while showing a startup error box, so first
+          # have it check itself (window, database, network libraries).
+          xvfb-run -a timeout 120 \
+            flatpak run --env=QT_QPA_PLATFORM=xcb "$app_id" --self-check
           set +e
-          xvfb-run -a bash -c \
-            "timeout 5 flatpak run --env=QT_QPA_PLATFORM=offscreen io.github.CommanderBosko.FinanceGuru"
+          xvfb-run -a timeout 5 flatpak run --env=QT_QPA_PLATFORM=xcb "$app_id"
           status=$?
           set -e
           # timeout's 124 means the app launched and was still running when we
@@ -46,7 +58,7 @@ jobs:
             echo "financeguru exited early (code $status) instead of staying up under Xvfb"
             exit 1
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: financeguru-flatpak
           path: financeguru.flatpak
@@ -54,8 +66,8 @@ jobs:
   windows-package:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: pip install -e .
@@ -70,7 +82,7 @@ jobs:
       - name: Smoke-launch the frozen build
         run: python packaging/pyinstaller/smoke_launch.py dist/FinanceGuru/FinanceGuru.exe
       - run: Compress-Archive -Path dist/FinanceGuru -DestinationPath FinanceGuru-windows.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: financeguru-windows
           path: FinanceGuru-windows.zip
@@ -78,8 +90,8 @@ jobs:
   macos-package:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: pip install -e .
@@ -95,7 +107,7 @@ jobs:
         run: python packaging/pyinstaller/smoke_launch.py "dist/FinanceGuru.app/Contents/MacOS/FinanceGuru"
       - name: Zip the .app (ditto preserves bundle structure/xattrs; plain zip -r can corrupt it)
         run: ditto -c -k --sequesterRsrc --keepParent dist/FinanceGuru.app FinanceGuru-macos.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: financeguru-macos
           path: FinanceGuru-macos.zip

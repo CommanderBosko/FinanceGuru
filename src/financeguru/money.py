@@ -12,6 +12,11 @@ from decimal import Decimal, ROUND_HALF_UP
 ZERO = Decimal("0")
 CENT = Decimal("0.01")
 
+# Upper bound for every money input. One shared value: a spin box silently clamps
+# whatever it is given to its own maximum, so a dialog with a lower cap than the
+# one that created the record would rewrite the amount on an unrelated edit.
+MAX_AMOUNT = 9_999_999.99
+
 
 def to_decimal(value, default: str = "0") -> Decimal:
     """Coerce a DB/UI value (float, int, str, Decimal, None) to an exact Decimal.

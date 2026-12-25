@@ -9,13 +9,17 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from financeguru.budget import monthly_bill
+from financeguru.budget import month_obligation
 from financeguru.models.income import Income
 from financeguru.repositories import bills as bill_repo
 from financeguru.repositories import expenses as expense_repo
+from financeguru.repositories import goals as goal_repo
 from financeguru.repositories import incomes as income_repo
+from financeguru.repositories import payments as payment_repo
 from financeguru.views._month_filter import MonthKey, month_entries, month_prefix
-from financeguru.views._table import center, money, right
+from financeguru.views._table import (
+    center, money, repopulating, right, selected_record, setup_record_table,
+)
 from financeguru.views.context_menu import attach_row_menu
 from financeguru.views.income_dialog import IncomeDialog
 
@@ -57,7 +61,7 @@ class SalaryView(QWidget):
         self._table = QTableWidget(0, len(_COLS))
         self._table.setHorizontalHeaderLabels(_COLS)
         self._table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        setup_record_table(self._table)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setAlternatingRowColors(True)
         self._table.setMaximumHeight(220)
@@ -180,26 +184,25 @@ class SalaryView(QWidget):
         self._recompute(key)
 
     def _render_table(self) -> None:
-        self._table.setSortingEnabled(False)
-        self._table.setRowCount(len(self._rows))
-        for row, inc in enumerate(self._rows):
-            name_item = QTableWidgetItem(inc.name)
-            name_item.setData(Qt.ItemDataRole.UserRole, inc)
-            self._table.setItem(row, 0, name_item)
-            self._table.setItem(row, 1, right(money(inc.amount), float(inc.amount)))
-            self._table.setItem(row, 2, center(inc.pay_date))
-            self._table.setItem(row, 3, QTableWidgetItem(inc.notes or ""))
-        self._table.setSortingEnabled(True)
+        with repopulating(self._table):
+            self._table.setRowCount(len(self._rows))
+            for row, inc in enumerate(self._rows):
+                name_item = QTableWidgetItem(inc.name)
+                name_item.setData(Qt.ItemDataRole.UserRole, inc)
+                self._table.setItem(row, 0, name_item)
+                self._table.setItem(row, 1, right(money(inc.amount), float(inc.amount)))
+                self._table.setItem(row, 2, center(inc.pay_date))
+                self._table.setItem(row, 3, QTableWidgetItem(inc.notes or ""))
 
     def _recompute(self, key: tuple[int, int] | None) -> None:
         total_income = sum(i.amount for i in self._rows)
-        is_all = key is None
-        if is_all:
+        bills_label = "Monthly Bills"
+        if key is None:
             scope = "All-Time"
             total_expenses = expense_repo.total_all()
             # "Monthly Bills" is a per-month recurring-obligation figure —
-            # monthly_bill() only reflects each bill's *current* amount and
-            # active flag, with no history of what was owed in past months.
+            # it only reflects each bill's *current* amount and active flag,
+            # with no history of what was owed in past months.
             # Subtracting one month of today's bills from all-time income and
             # expenses would be nonsensical, and there's no way to scale it
             # to the window without pretending bills never changed. Treat the
@@ -208,7 +211,17 @@ class SalaryView(QWidget):
         else:
             scope = date(key[0], key[1], 1).strftime("%B %Y")
             total_expenses = expense_repo.total_for_month(*key)
-            total_bills = sum(monthly_bill(b) for b in bill_repo.get_all())
+            today = date.today()
+            if key < (today.year, today.month):
+                # Same reason: today's bills say nothing about a past month,
+                # but the payments made in it do.
+                bills_label = "Bills Paid"
+                total_bills = payment_repo.total_for_month(*key)
+            else:
+                total_bills = month_obligation(
+                    bill_repo.get_all(), goal_repo.get_all(),
+                    payment_repo.paid_by_bill_and_month(), *key,
+                ) + payment_repo.total_for_month(*key, unlinked_only=True)
 
         self._lbl_income.setText(f"{scope} Income\n{money(total_income)}")
         self._lbl_expenses.setText(f"{scope} Expenses\n−{money(total_expenses)}")
@@ -220,7 +233,7 @@ class SalaryView(QWidget):
             extra = None
         else:
             extra = total_income - total_bills - total_expenses
-            self._lbl_bills.setText(f"Monthly Bills\n−{money(total_bills)}")
+            self._lbl_bills.setText(f"{bills_label}\n−{money(total_bills)}")
             extra_color = _GREEN if extra >= 0 else _RED
             label = "Extra Spending Money" if extra >= 0 else "Over Budget"
             self._lbl_extra.setText(f"{label}\n{money(extra)}")
@@ -274,11 +287,7 @@ class SalaryView(QWidget):
     # ── Slots ─────────────────────────────────────────────────────────────
 
     def _selected(self) -> Income | None:
-        row = self._table.currentRow()
-        if row < 0 or not self._table.selectedItems():
-            return None
-        item = self._table.item(row, 0)
-        return item.data(Qt.ItemDataRole.UserRole) if item else None
+        return selected_record(self._table)
 
     def _on_selection_changed(self) -> None:
         enabled = bool(self._table.selectedItems())

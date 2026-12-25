@@ -1,6 +1,7 @@
+import math
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from financeguru.models.debt import Debt
 from financeguru.money import ZERO, CENT, cents, to_decimal
@@ -43,9 +44,23 @@ def calculate(
     extra: float | Decimal,
     lump_sums: list[tuple[int, float | Decimal]] | None = None,
 ) -> tuple[PayoffPlan, PayoffPlan]:
-    snowball = _simulate("Snowball", sorted(debts, key=lambda d: d.balance), extra, lump_sums)
-    avalanche = _simulate("Avalanche", sorted(debts, key=lambda d: -d.interest_rate), extra, lump_sums)
+    with localcontext() as ctx:
+        ctx.prec = _digits_needed(debts)
+        snowball = _simulate("Snowball", sorted(debts, key=lambda d: d.balance), extra, lump_sums)
+        avalanche = _simulate("Avalanche", sorted(debts, key=lambda d: -d.interest_rate), extra, lump_sums)
     return snowball, avalanche
+
+
+def _digits_needed(debts: list[Debt]) -> int:
+    """Decimal precision that survives a debt compounding unpaid to the cap.
+
+    Quantizing to cents raises InvalidOperation once a value outgrows the
+    context, and at 100% APR fifty years of interest passes the default 28
+    digits. The base 40 covers the starting amounts plus sub-cent guard digits.
+    """
+    top_rate = max((d.interest_rate for d in debts), default=ZERO)
+    growth = 1 + max(float(top_rate), 0.0) / 1200
+    return 40 + math.ceil(_MAX_MONTHS * math.log10(growth))
 
 
 def payoff_date(payoff_month: int) -> str:
@@ -62,6 +77,13 @@ def _simulate(
     extra: float | Decimal,
     lump_sums: list[tuple[int, float | Decimal]] | None = None,
 ) -> PayoffPlan:
+    """Pay ``ordered`` off with one fixed monthly budget, highest priority first.
+
+    The budget is every minimum plus the extra payment, and it stays the same
+    until the last debt is gone: a paid-off debt's minimum, including the part
+    left over in its final month, moves to the next debt. Both strategies
+    therefore spend the same money each month, so they are comparable.
+    """
     if not ordered:
         return PayoffPlan(strategy=strategy, debt_results=[], debt_order=[],
                           schedule=[], total_months=0, total_interest=ZERO, capped=False)
@@ -78,15 +100,17 @@ def _simulate(
         for d in ordered
     ]
     # A debt entered with a zero (sub-cent) balance is already paid off. Mark it
-    # up front so it doesn't trip the in-loop payoff roll-up — which would fold a
-    # minimum payment the user isn't actually making into the snowball, paying
-    # other debts off faster than reality — and so its payoff_month is never left
-    # unset (None) when the results are sorted below.
+    # up front so its payoff_month is never left unset (None) when the results
+    # are sorted below, and leave its minimum out of the budget: the user isn't
+    # actually making that payment, so counting it would pay the other debts off
+    # faster than reality.
+    monthly_budget = max(ZERO, to_decimal(extra))
     for s in states:
         if s["balance"] < CENT:
             s["balance"] = ZERO
             s["payoff_month"] = 0
-    rolling_extra = max(ZERO, to_decimal(extra))
+        else:
+            monthly_budget += s["debt"].minimum_payment
     month = 0
     capped = False
     schedule: list[ScheduleMonth] = []
@@ -102,16 +126,18 @@ def _simulate(
                 s["balance"] += interest
                 s["interest_paid"] += interest
 
+        remaining = monthly_budget + lump_by_month.get(month, ZERO)
+
         # Pay minimum on each active debt
         for i, s in enumerate(states):
             if s["balance"] > 0:
                 pay = min(s["balance"], s["debt"].minimum_payment)
                 s["balance"] = max(ZERO, s["balance"] - pay)
+                remaining -= pay
                 paid[i] += pay
 
-        # Roll extra (recurring snowball + any one-time lump this month) toward
-        # the highest-priority unpaid debt
-        remaining = rolling_extra + lump_by_month.get(month, ZERO)
+        # Everything left in the budget goes to the highest-priority unpaid
+        # debt, then the next, so no money sits idle while a debt remains.
         for i, s in enumerate(states):
             if s["balance"] <= 0 or remaining <= 0:
                 continue
@@ -120,12 +146,10 @@ def _simulate(
             remaining -= pay
             paid[i] += pay
 
-        # Mark paid-off debts and grow rolling extra
         for s in states:
             if s["balance"] < CENT and s["payoff_month"] is None:
                 s["balance"] = ZERO
                 s["payoff_month"] = month
-                rolling_extra += s["debt"].minimum_payment
 
         schedule.append(ScheduleMonth(
             month=month,

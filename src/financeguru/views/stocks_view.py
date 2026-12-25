@@ -1,4 +1,5 @@
 from datetime import date
+from decimal import Decimal
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -8,11 +9,16 @@ from PySide6.QtWidgets import (
 )
 
 from financeguru.models.stock import Stock
-from financeguru.money import ZERO, to_decimal
-from financeguru.prices import PriceFetcher, stop_fetcher
+from financeguru.money import ZERO
+from financeguru.prices import (
+    FETCH_FAILED_HINT, PriceFetcher, Quote, cancel_fetcher, load_rates,
+    no_rate_reason, stop_fetcher, to_usd,
+)
 from financeguru.repositories import snapshots as snapshot_repo
 from financeguru.repositories import stocks as stock_repo
-from financeguru.views._table import center, money, right
+from financeguru.views._table import (
+    center, money, repopulating, right, selected_record, setup_record_table,
+)
 from financeguru.views.context_menu import attach_row_menu
 from financeguru.views.stock_dialog import StockDialog
 
@@ -25,7 +31,11 @@ class StocksView(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._stocks: list[Stock] = []
-        self._prices: dict[str, float | None] = {}
+        # Dollar prices fetched this session. A position missing from here falls
+        # back to its stored last_price, labelled with the date it was fetched.
+        self._prices: dict[str, Decimal] = {}
+        # {ticker: why it has no price}, from the last refresh.
+        self._price_problems: dict[str, str] = {}
         self._fetcher: PriceFetcher | None = None
 
         layout = QVBoxLayout(self)
@@ -50,7 +60,7 @@ class StocksView(QWidget):
             "Current Price", "Market Value", "Gain/Loss $", "Gain/Loss %", "Notes",
         ])
         self._table.horizontalHeader().setSectionResizeMode(8, QHeaderView.ResizeMode.Stretch)
-        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        setup_record_table(self._table)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setAlternatingRowColors(True)
         self._table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
@@ -59,6 +69,9 @@ class StocksView(QWidget):
 
         self._footer = QLabel()
         self._footer.setAlignment(Qt.AlignmentFlag.AlignRight)
+        # The notes under the totals list tickers; unwrapped, a long list would
+        # set the window's minimum width.
+        self._footer.setWordWrap(True)
         layout.addWidget(self._footer)
 
         self._btn_add.clicked.connect(self._on_add)
@@ -85,17 +98,19 @@ class StocksView(QWidget):
 
     def _refresh(self) -> None:
         self._stocks = stock_repo.get_all()
-        self._table.setSortingEnabled(False)
-        self._table.setRowCount(len(self._stocks))
-        total_cost = ZERO
-        total_market = ZERO
-        has_prices = bool(self._prices)
+        with repopulating(self._table):
+            self._fill_table()
+        self._update_footer()
 
+    def _current_price(self, stock: Stock) -> Decimal | None:
+        """This session's price if there is one, else the stored one."""
+        return self._prices.get(stock.ticker, stock.last_price)
+
+    def _fill_table(self) -> None:
+        self._table.setRowCount(len(self._stocks))
         for row, stock in enumerate(self._stocks):
             cost_basis = stock.shares * stock.purchase_price
-            total_cost += cost_basis
-            raw_price = self._prices.get(stock.ticker)
-            current = to_decimal(raw_price) if raw_price is not None else None
+            current = self._current_price(stock)
 
             shares_str = f"{stock.shares:,.4f}".rstrip("0").rstrip(".")
             ticker_item = center(stock.ticker)
@@ -109,10 +124,13 @@ class StocksView(QWidget):
                 market_value = stock.shares * current
                 gain = market_value - cost_basis
                 gain_pct = (gain / cost_basis * 100) if cost_basis else 0.0
-                total_market += market_value
                 color = _GREEN if gain >= 0 else _RED
 
                 price_item = right(money(current), float(current))
+                if stock.ticker not in self._prices:
+                    price_item.setToolTip(
+                        f"Saved price as of {stock.last_price_date or 'an earlier refresh'}"
+                    )
                 mv_item = right(money(market_value), float(market_value))
                 gain_item = right(f"${gain:+,.2f}", float(gain))
                 pct_item = right(f"{gain_pct:+.2f}%", float(gain_pct))
@@ -127,26 +145,54 @@ class StocksView(QWidget):
                 # Give the placeholder a sort_key too so the column stays
                 # uniformly SortableItem — otherwise comparing a placeholder
                 # against a real numeric item falls back to text order.
+                reason = self._price_problems.get(stock.ticker, "not fetched yet")
                 for col in range(4, 8):
-                    self._table.setItem(row, col, center(_PLACEHOLDER, float("-inf")))
+                    item = center(_PLACEHOLDER, float("-inf"))
+                    item.setToolTip(f"No price: {reason}")
+                    self._table.setItem(row, col, item)
 
             self._table.setItem(row, 8, QTableWidgetItem(stock.notes or ""))
 
-        self._table.setSortingEnabled(True)
+    def _update_footer(self) -> None:
+        total_cost = sum((s.shares * s.purchase_price for s in self._stocks), ZERO)
+        # Gain/loss only means something over positions with both a cost and a
+        # value; counting an unpriced one's cost would show it as a total loss.
+        priced_cost = ZERO
+        market = ZERO
+        unpriced: dict[str, None] = {}  # ordered, and one entry per ticker
+        stale: dict[str, str] = {}
+        for stock in self._stocks:
+            price = self._current_price(stock)
+            if price is None:
+                unpriced[stock.ticker] = None
+                continue
+            priced_cost += stock.shares * stock.purchase_price
+            market += stock.shares * price
+            if stock.ticker not in self._prices:
+                stale[stock.ticker] = stock.last_price_date or ""
+
         parts = [f"Cost basis: {money(total_cost)}"]
-        if has_prices and total_market:
-            total_gain = total_market - total_cost
-            pct = (total_gain / total_cost * 100) if total_cost else 0.0
-            parts.append(f"Market value: {money(total_market)}")
-            parts.append(f"Total gain/loss: ${total_gain:+,.2f} ({pct:+.2f}%)")
-        self._footer.setText("   |   ".join(parts))
+        if market:
+            gain = market - priced_cost
+            pct = (gain / priced_cost * 100) if priced_cost else 0.0
+            parts.append(f"Market value: {money(market)}")
+            parts.append(f"Total gain/loss: ${gain:+,.2f} ({pct:+.2f}%)")
+        lines = ["   |   ".join(parts)]
+        if unpriced and market:
+            lines.append("Market value and gain/loss leave out positions with no price: " + ", ".join(unpriced))
+        for ticker in unpriced:
+            if ticker in self._price_problems:
+                lines.append(f"{ticker}: {self._price_problems[ticker]}")
+        if stale:
+            dates = sorted(d for d in stale.values() if d)
+            as_of = "an earlier refresh"
+            if dates:
+                as_of = dates[0] if dates[0] == dates[-1] else f"{dates[0]} to {dates[-1]}"
+            lines.append(f"Saved prices as of {as_of}: " + ", ".join(stale))
+        self._footer.setText("\n".join(lines))
 
     def _selected_stock(self) -> Stock | None:
-        row = self._table.currentRow()
-        if row < 0 or not self._table.selectedItems():
-            return None
-        item = self._table.item(row, 0)
-        return item.data(Qt.ItemDataRole.UserRole) if item else None
+        return selected_record(self._table)
 
     def _on_selection_changed(self) -> None:
         enabled = bool(self._table.selectedItems())
@@ -158,6 +204,7 @@ class StocksView(QWidget):
         if dialog.exec():
             stock_repo.add(dialog.stock())
             self._refresh()
+        dialog.deleteLater()  # parented to this view, so it would outlive its use
 
     def _on_edit(self) -> None:
         stock = self._selected_stock()
@@ -167,6 +214,7 @@ class StocksView(QWidget):
         if dialog.exec():
             stock_repo.update(dialog.stock())
             self._refresh()
+        dialog.deleteLater()
 
     def _on_delete(self) -> None:
         stock = self._selected_stock()
@@ -212,20 +260,43 @@ class StocksView(QWidget):
         self._btn_refresh.setEnabled(True)
         self._btn_refresh.setText("Refresh Prices")
 
+    def cancel_threads(self) -> None:
+        # Called by MainWindow.closeEvent on every view before stop_threads(),
+        # so several fetchers wind down together rather than one by one.
+        cancel_fetcher(self._fetcher)
+
     def stop_threads(self) -> None:
         # Called by MainWindow.closeEvent on quit. This view is nested in a
         # QTabWidget and never receives its own close event, so cleanup can't
         # live in closeEvent — the parent window drives it.
         stop_fetcher(self._fetcher)
 
-    def _on_prices_ready(self, prices: dict) -> None:
-        self._prices = prices
+    def _on_prices_ready(self, quotes: dict[str, Quote | None]) -> None:
+        # Converted here rather than in the fetcher because the rates come from
+        # the database, which stays on the GUI thread.
+        rates = load_rates()
+        fetched: dict[str, Decimal] = {}
+        unconvertible: list[str] = []
+        self._price_problems = {}
+        for ticker, quote in quotes.items():
+            if quote is None:
+                # Keep whatever price was already showing.
+                self._price_problems[ticker] = "Yahoo Finance returned no price"
+                continue
+            price = to_usd(quote.price, quote.currency, rates)
+            if price is None:
+                unconvertible.append(ticker)
+                self._price_problems[ticker] = no_rate_reason(quote.currency)
+            else:
+                fetched[ticker] = price
+        self._prices.update(fetched)
+        for ticker in unconvertible:
+            self._prices.pop(ticker, None)
         # Persist the fetched prices and fold them into today's net-worth
         # snapshot. Runs once per completed fetch (this signal fires after all
-        # tickers finish); failed tickers are absent from `prices` and keep
-        # their previously stored price.
-        fetched = {t: to_decimal(p) for t, p in prices.items() if p is not None}
-        if fetched:
+        # tickers finish); failed tickers keep their previously stored price.
+        if fetched or unconvertible:
+            stock_repo.clear_last_prices(unconvertible)
             stock_repo.set_last_prices(fetched, date.today().isoformat())
             snapshot_repo.capture()
         self._refresh()
@@ -243,6 +314,5 @@ class StocksView(QWidget):
             "Some Prices Unavailable",
             "Could not fetch a price for: "
             + ", ".join(tickers)
-            + ".\n\nThis is usually a temporary network or rate-limit issue. "
-            "Try refreshing again shortly.",
+            + f".\n\n{FETCH_FAILED_HINT}",
         )

@@ -1,6 +1,6 @@
-"""Regression test for a QThread-lifecycle race in the Stock Tips tab.
+"""Behavioural tests for the Stock Tips tab: fetch lifecycle, filter, refresh results.
 
-Mirrors test_stocks_view.py: the toolbar's "Refresh Analyst Data" button
+The first test covers a QThread-lifecycle race. It mirrors test_stocks_view.py: the toolbar's "Refresh Analyst Data" button
 disables itself while a TipFetcher QThread is in flight, but the row context
 menu's "Refresh Analyst Data" entry (needs_selection=False) wires straight to
 the same _on_refresh handler with no such guard. Without a re-entrancy check,
@@ -13,12 +13,18 @@ import time
 import types
 from decimal import Decimal
 
+import pytest
 import yfinance
+from PySide6.QtCore import QCoreApplication, QEvent
+from PySide6.QtWidgets import QDialog
 
 from financeguru import prices
+from financeguru.models.currency_rates import CurrencyRates
 from financeguru.models.stock_tip import StockTip
 from financeguru.prices import TipFetcher, stop_fetcher
+from financeguru.repositories import currency_rates as rates_repo
 from financeguru.repositories import stock_tips as tips_repo
+from financeguru.views.stock_tip_dialog import StockTipDialog
 from financeguru.views.stock_tips_view import StockTipsView
 
 
@@ -125,3 +131,78 @@ def test_select_month_with_no_matching_tips_shows_an_empty_table(qapp, temp_db):
     finally:
         view.deleteLater()
         qapp.processEvents()
+
+
+# --- Analyst refresh results --------------------------------------------------
+
+@pytest.fixture
+def view_with(qapp, temp_db):
+    """Build a StockTipsView over tickers that already have analyst data stored."""
+    views = []
+
+    def make(*tickers):
+        for ticker in tickers:
+            tid = tips_repo.add(StockTip(id=0, ticker=ticker, action="Buy", target_price=None,
+                                         confidence=3, notes=None, added_date="2026-01-01"))
+            tips_repo.update_analyst_data(tid, "Buy", 250.0, 40, "2026-01-02 09:00 UTC")
+        views.append(StockTipsView())
+        return views[-1]
+
+    yield make
+    for view in views:
+        view.deleteLater()
+    qapp.processEvents()
+
+
+def _stored():
+    return {t.ticker: (t.analyst_action, t.analyst_target, t.analyst_count, t.analyst_updated)
+            for t in tips_repo.get_all()}
+
+
+def test_tickers_missing_from_a_refresh_keep_their_stored_analyst_data(view_with):
+    # Failed fetches and tips added mid-fetch both arrive as "not in the result".
+    view = view_with("AAPL", "NVDA")
+    view._on_tips_ready({"AAPL": {"action": "Hold", "target": 300.0, "count": 5, "currency": "USD"}})
+
+    stored = _stored()
+    assert stored["AAPL"][:3] == ("Hold", Decimal("300.0"), 5)
+    assert stored["NVDA"] == ("Buy", Decimal("250.0"), 40, "2026-01-02 09:00 UTC")
+
+
+def test_genuinely_absent_coverage_still_clears_old_analyst_data(view_with):
+    view = view_with("AAPL")
+    view._on_tips_ready({"AAPL": {"action": None, "target": None, "count": None, "currency": "USD"}})
+    assert _stored()["AAPL"][:3] == (None, None, None)
+
+
+def test_foreign_analyst_targets_are_converted_to_dollars(view_with):
+    rates_repo.save(CurrencyRates("USD", {"USD": Decimal("1"), "GBP": Decimal("0.8")}, "2026-12-24"))
+    view = view_with("VOD.L", "KFH.KW")
+    view._on_tips_ready({
+        "VOD.L": {"action": "Buy", "target": 120.0, "count": 9, "currency": "GBp"},
+        "KFH.KW": {"action": "Hold", "target": 0.9, "count": 3, "currency": "KWD"},
+    })
+    stored = _stored()
+    assert stored["VOD.L"][:3] == ("Buy", Decimal("1.5"), 9)
+    # No rate for dinars: keep the rating, drop the target, and say so.
+    assert stored["KFH.KW"][:3] == ("Hold", None, 3)
+    assert "No analyst target for KFH.KW: no exchange rate from KWD" in view._status.text()
+
+
+def test_selection_stays_on_the_tip_when_rows_shift(view_with):
+    view = view_with("MSFT", "TSLA")
+    view._table.selectRow(0)
+    view_with("AAPL")
+    view.refresh()
+    assert view._selected_tip().ticker == "MSFT"
+
+
+def test_closed_tip_dialogs_are_freed(view_with, monkeypatch):
+    monkeypatch.setattr(StockTipDialog, "exec", lambda self: 0)
+    view = view_with("AAPL")
+    view._table.selectRow(0)
+    for _ in range(3):
+        view._on_add()
+        view._on_edit()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert view.findChildren(QDialog) == []

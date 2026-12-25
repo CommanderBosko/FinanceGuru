@@ -323,3 +323,56 @@ def test_amount_left_treats_bill_id_zero_as_a_real_link_not_falsy(view):
     view._refresh()
 
     assert view._table.item(0, 2).text() == "$1,900.00"  # 2400 - 500, not the full price
+
+
+def _car(price="2400", bill_amount="200") -> tuple[int, int]:
+    return goal_repo.add_with_bill(
+        Goal(name="Car", price=Decimal(price), target_date="2027-01-31", start_date="2026-01-01"),
+        Bill(name="Car", amount=Decimal(bill_amount), due_day=31),
+    )
+
+
+def test_the_current_month_shows_what_is_left_right_now(view):
+    _, bill_id = _car(price="1000")
+    payment_repo.add(Payment(amount=Decimal("250"), paid_date="2026-06-10", bill_id=bill_id))
+
+    view.select_month(2026, 6)  # "today" is June 15
+    assert _left(view, "Car") == "$750.00"
+
+
+def test_a_goal_paid_off_to_the_cent_drops_off(view):
+    _, bill_id = _car(price="1979.64")
+    for amount in ("997.39", "602.42", "379.83"):
+        payment_repo.add(Payment(amount=Decimal(amount), paid_date="2026-02-01", bill_id=bill_id))
+    view.select_month(2026, 6)
+    assert "Car" not in _names(view)
+
+
+def test_renaming_a_goal_does_not_change_its_monthly_amount(view, monkeypatch):
+    # The amount in progress may differ from a fresh calculation (it was set
+    # before the start month counted, or changed on the Bills tab).
+    _car(bill_amount="250")
+    view._refresh()
+    assert view._table.item(0, 6).text() == "$250.00"
+
+    view._table.selectRow(0)
+    monkeypatch.setattr(GoalDialog, "exec", lambda self: self._name.setText("New Car") or True)
+    view._on_edit()
+
+    bill = bill_repo.get_all()[0]
+    assert (bill.name, bill.amount) == ("New Car", Decimal("250"))
+
+
+def test_deleting_a_goal_keeps_its_payments_and_says_so(view, monkeypatch):
+    _, bill_id = _car()
+    payment_repo.add(Payment(amount=Decimal("1234.50"), paid_date="2026-02-01", bill_id=bill_id))
+    view._refresh()
+    prompts = []
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *a, **k: prompts.append(a[2]) or QMessageBox.StandardButton.Yes)
+    view._table.selectRow(0)
+    view._on_delete()
+
+    assert "$1,234.50" in prompts[0] and "stays in Payments" in prompts[0]
+    assert goal_repo.get_all() == [] and bill_repo.get_all() == []
+    assert [p["amount"] for p in payment_repo.get_all()] == [Decimal("1234.50")]

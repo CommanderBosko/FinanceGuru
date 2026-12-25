@@ -7,7 +7,8 @@ Manage Categories dialog. The bill/expense pickers and the charts read the live
 list from ``repositories.categories``; the reporting aggregation imports the
 special constants below. A name added here is also backfilled into existing
 databases at their next launch (a category the user already made with that name
-is left alone), and a seeded name the user deletes is re-added at the next launch.
+is left alone). Each name is only ever offered once per database, so a seeded
+category the user renames or deletes stays that way.
 """
 
 # Order is the seeded display order; user-added categories append after these.

@@ -1,4 +1,5 @@
 import sys
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from financeguru import db
+from financeguru.repositories import snapshots
 from financeguru.views import _month_filter
 from financeguru.views.bills_view import BillsView
 from financeguru.views.charts_view import ChartsView
@@ -172,8 +174,8 @@ class MainWindow(QMainWindow):
         confirm = QMessageBox.warning(
             self,
             "Restore Database",
-            "Restoring will overwrite your current data with the selected "
-            "backup. This cannot be undone.\n\nContinue?",
+            "Restoring will replace your current data with the selected backup. "
+            "A copy of your current data is kept first.\n\nContinue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -185,12 +187,17 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            db.restore_database(Path(path))
+            safety = db.restore_database(Path(path))
         except Exception as exc:
-            QMessageBox.critical(self, "Restore Failed", str(exc))
+            QMessageBox.critical(
+                self, "Restore Failed", f"{exc}\n\nYour current data has not been changed."
+            )
             return
         self._refresh_all()
-        QMessageBox.information(self, "Restore Complete", "Database restored.")
+        message = "Database restored."
+        if safety is not None:
+            message += f"\n\nYour previous data was saved to:\n{safety}"
+        QMessageBox.information(self, "Restore Complete", message)
 
     def _export_csv(self) -> None:
         dest = QFileDialog.getExistingDirectory(
@@ -246,6 +253,13 @@ class MainWindow(QMainWindow):
     def _on_tab_changed(self, index: int) -> None:
         # Refresh views whose figures depend on data edited in other tabs.
         widget = self._tabs.widget(index)
+        if widget is self._charts:
+            # Today's net-worth point was taken at launch; bring it up to date
+            # with anything edited since, or the trend disagrees with the tabs.
+            try:
+                snapshots.capture()
+            except Exception:  # the chart still has its history to show
+                traceback.print_exc()
         if hasattr(widget, "refresh"):
             widget.refresh()
         # Cheap: only re-broadcasts to every tab if the selection actually
@@ -356,8 +370,14 @@ class MainWindow(QMainWindow):
         # stop any in-flight fetch threads here — before the window (and the
         # QThreads parented to its views) are torn down — to avoid "QThread
         # destroyed while still running" aborting the process on quit.
-        for i in range(self._tabs.count()):
-            widget = self._tabs.widget(i)
-            if hasattr(widget, "stop_threads"):
-                widget.stop_threads()
+        # Waiting for one can take seconds, so signal them all first (the waits
+        # then overlap) and hide the window rather than leave it frozen.
+        views = [self._tabs.widget(i) for i in range(self._tabs.count())]
+        for view in views:
+            if hasattr(view, "cancel_threads"):
+                view.cancel_threads()
+        self.hide()
+        for view in views:
+            if hasattr(view, "stop_threads"):
+                view.stop_threads()
         super().closeEvent(event)

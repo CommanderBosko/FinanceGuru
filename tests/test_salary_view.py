@@ -18,10 +18,14 @@ import pytest
 
 from financeguru.models.bill import Bill
 from financeguru.models.expense import Expense
+from financeguru.models.goal import Goal
 from financeguru.models.income import Income
+from financeguru.models.payment import Payment
 from financeguru.repositories import bills as bill_repo
 from financeguru.repositories import expenses as expense_repo
+from financeguru.repositories import goals as goal_repo
 from financeguru.repositories import incomes as income_repo
+from financeguru.repositories import payments as payment_repo
 from financeguru.views.salary_view import SalaryView
 
 
@@ -95,3 +99,47 @@ def test_switching_back_from_all_to_a_month_recomputes_extra(view):
     assert view._lbl_bills.text() == "Monthly Bills\n−$900.00"
     assert view._lbl_extra.text() == "Extra Spending Money\n$1,300.00"
     assert not view._spend_seg.isHidden()
+
+
+def test_one_time_bills_and_unlinked_payments_reduce_extra(view):
+    today = date.today()
+    bill_repo.add(Bill(name="Roof", amount=Decimal("500"), due_day=1, due_month=today.month,
+                       due_year=today.year, recurrence="one-time"))
+    payment_repo.add(Payment(amount=Decimal("40"), paid_date=today.isoformat()))
+    view.refresh()
+
+    assert view._lbl_bills.text() == "Monthly Bills\n−$1,440.00"  # Rent 900 + 500 + 40
+    assert view._lbl_extra.text() == "Extra Spending Money\n$760.00"
+
+
+def test_a_past_month_uses_what_was_paid_then_not_todays_bills(view):
+    rent = bill_repo.get_all()[0].id
+    payment_repo.add(Payment(amount=Decimal("700"), paid_date="2025-01-03", bill_id=rent))
+
+    view.select_month(2025, 1)
+
+    assert view._lbl_bills.text() == "Bills Paid\n−$700.00"
+    assert view._lbl_extra.text() == "Extra Spending Money\n$800.00"  # 1500 - 700
+
+
+def test_a_goal_that_has_not_started_does_not_reduce_extra(view):
+    next_year = date.today().year + 1
+    goal_repo.add_with_bill(
+        Goal(name="Trip", price=Decimal("600"), start_date=f"{next_year}-01-01",
+             target_date=f"{next_year}-06-30"),
+        Bill(name="Trip", amount=Decimal("100"), due_day=30),
+    )
+    view.refresh()
+    assert view._lbl_bills.text() == "Monthly Bills\n−$900.00"
+
+
+def test_rent_paid_early_is_not_subtracted_from_two_months(view):
+    today = date.today()
+    last = (today.year - (today.month == 1), (today.month - 2) % 12 + 1)
+    rent = bill_repo.get_all()[0].id
+    payment_repo.add(Payment(amount=Decimal("900"), paid_date=f"{last[0]}-{last[1]:02d}-28",
+                             bill_id=rent, for_month=today.isoformat()[:7]))
+    view.select_month(*last)
+    assert view._lbl_bills.text() == "Bills Paid\n−$0.00"
+    view.select_month(today.year, today.month)
+    assert view._lbl_bills.text() == "Monthly Bills\n−$900.00"

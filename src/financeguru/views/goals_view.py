@@ -11,10 +11,13 @@ from financeguru.categories import GOAL_NOTE, SAVINGS_CATEGORY
 from financeguru.models.bill import Bill
 from financeguru.models.goal import Goal, months_remaining
 from financeguru.money import ZERO
+from financeguru.repositories import bills as bill_repo
 from financeguru.repositories import goals as goal_repo
 from financeguru.repositories import notes as note_repo
 from financeguru.repositories import payments as payment_repo
-from financeguru.views._table import center, money, right
+from financeguru.views._table import (
+    center, money, repopulating, right, selected_record, setup_record_table,
+)
 from financeguru.views.context_menu import attach_row_menu
 from financeguru.views.goal_dialog import GoalDialog
 
@@ -103,7 +106,7 @@ class GoalsView(QWidget):
         self._table = QTableWidget(0, len(_COLS))
         self._table.setHorizontalHeaderLabels(_COLS)
         self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        setup_record_table(self._table)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setAlternatingRowColors(True)
         self._table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
@@ -177,35 +180,37 @@ class GoalsView(QWidget):
             # month it hadn't finished funding yet).
             year, month = key
             paid_through = payment_repo.total_paid_by_bill_through(f"{year:04d}-{month:02d}-01")
-            paid = paid_through
+            # This month is still in progress, so there the balance is what's
+            # left right now, including anything already paid this month.
+            today = date.today()
+            is_current = key == (today.year, today.month)
+            paid = payment_repo.total_paid_by_bill() if is_current else paid_through
         self._goals = [g for g in all_goals if _visible_in_month(g, key, paid_through)]
 
-        self._table.setSortingEnabled(False)
-        self._table.setRowCount(len(self._goals))
-        for row, goal in enumerate(self._goals):
-            # Each Goal-bill payment chips away at what's left to fund the goal.
-            contributed = paid.get(goal.bill_id, ZERO) if goal.bill_id is not None else ZERO
-            left = max(goal.price - contributed, ZERO)
-            months_left = months_remaining(goal.target_date)
-            monthly_savings = goal.monthly_savings()
+        bills = {b.id: b for b in bill_repo.get_all()}
+        with repopulating(self._table):
+            self._table.setRowCount(len(self._goals))
+            for row, goal in enumerate(self._goals):
+                # Each Goal-bill payment chips away at what's left to fund the goal.
+                contributed = paid.get(goal.bill_id, ZERO) if goal.bill_id is not None else ZERO
+                left = max(goal.price - contributed, ZERO)
+                months_left = months_remaining(goal.target_date)
+                # The bill is what the user is actually asked to pay each month.
+                bill = bills.get(goal.bill_id)
+                monthly_savings = bill.amount if bill else goal.monthly_savings()
 
-            name_item = QTableWidgetItem(goal.name)
-            name_item.setData(Qt.ItemDataRole.UserRole, goal)
-            self._table.setItem(row, 0, name_item)
-            self._table.setItem(row, 1, right(money(goal.price), float(goal.price)))
-            self._table.setItem(row, 2, right(money(left), float(left)))
-            self._table.setItem(row, 3, center(goal.start_date))
-            self._table.setItem(row, 4, center(goal.target_date))
-            self._table.setItem(row, 5, center(str(months_left), months_left))
-            self._table.setItem(row, 6, right(money(monthly_savings), float(monthly_savings)))
-        self._table.setSortingEnabled(True)
+                name_item = QTableWidgetItem(goal.name)
+                name_item.setData(Qt.ItemDataRole.UserRole, goal)
+                self._table.setItem(row, 0, name_item)
+                self._table.setItem(row, 1, right(money(goal.price), float(goal.price)))
+                self._table.setItem(row, 2, right(money(left), float(left)))
+                self._table.setItem(row, 3, center(goal.start_date))
+                self._table.setItem(row, 4, center(goal.target_date))
+                self._table.setItem(row, 5, center(str(months_left), months_left))
+                self._table.setItem(row, 6, right(money(monthly_savings), float(monthly_savings)))
 
     def _selected_goal(self) -> Goal | None:
-        row = self._table.currentRow()
-        if row < 0 or not self._table.selectedItems():
-            return None
-        item = self._table.item(row, 0)
-        return item.data(Qt.ItemDataRole.UserRole) if item else None
+        return selected_record(self._table)
 
     def _on_selection_changed(self) -> None:
         enabled = bool(self._table.selectedItems())
@@ -249,6 +254,14 @@ class GoalsView(QWidget):
             return
         updated = dialog.goal()
         bill = self._bill_for_goal(updated)
+        if (updated.price, updated.start_date, updated.target_date) == (
+            goal.price, goal.start_date, goal.target_date
+        ):
+            # Same plan (e.g. just a rename): keep the monthly amount as it is,
+            # rather than changing it halfway through saving.
+            current = next((b for b in bill_repo.get_all() if b.id == updated.bill_id), None)
+            if current is not None:
+                bill.amount = current.amount
         goal_repo.update_with_bill(updated, bill, bill_is_new=updated.bill_id is None)
         self._refresh()
         self.data_changed.emit()
@@ -263,10 +276,17 @@ class GoalsView(QWidget):
         linked_notes = note_repo.get_by_goal_id(goal.id) if goal.id is not None else []
         if goal.bill_id is not None:
             linked_notes += note_repo.get_by_bill_id(goal.bill_id)
+        prompt = f"Delete \"{goal.name}\"? Its monthly Goal bill will also be removed."
+        saved = payment_repo.total_paid_by_bill().get(goal.bill_id, ZERO)
+        if saved:
+            prompt += (
+                f"\n\nThe {money(saved)} you've already paid toward it stays in "
+                "Payments and still counts as Savings."
+            )
         if not linked_notes:
             answer = QMessageBox.question(
                 self, "Delete Goal",
-                f"Delete \"{goal.name}\"? Its monthly Goal bill will also be removed.",
+                prompt,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             )
             if answer != QMessageBox.StandardButton.Yes:
@@ -284,7 +304,7 @@ class GoalsView(QWidget):
         # FKs' ON DELETE SET NULL, which clears it.
         answer = QMessageBox.question(
             self, "Delete Goal",
-            f"Delete \"{goal.name}\"? Its monthly Goal bill will also be removed.\n\n"
+            f"{prompt}\n\n"
             f"{len(linked_notes)} note(s) are linked to this goal.\n\n"
             "Yes — delete the goal and those notes.\n"
             "No — delete the goal and keep the notes (their link will be cleared).\n"

@@ -30,6 +30,8 @@
           pyside6
           yfinance
           platformdirs
+          curl-cffi
+          certifi
         ];
       });
   in {
@@ -124,6 +126,9 @@
         } ''
         export HOME=$TMPDIR
         LOG=$TMPDIR/launch.log
+        # The app also stays up while showing a startup error box, so first have
+        # it check itself (window, database, network libraries).
+        QT_QPA_PLATFORM=xcb xvfb-run -a timeout 120 ${self.packages.${system}.default}/bin/financeguru --self-check
         set +e
         xvfb-run -a bash -c "QT_QPA_PLATFORM=xcb timeout 5 ${self.packages.${system}.default}/bin/financeguru" > "$LOG" 2>&1
         status=$?

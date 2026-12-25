@@ -10,7 +10,9 @@ from financeguru.repositories import payments as payment_repo
 from financeguru.views.context_menu import attach_row_menu
 from financeguru.views.payment_dialog import PaymentDialog
 from financeguru.views._month_filter import MonthKey, month_entries, month_prefix
-from financeguru.views._table import center, money, right
+from financeguru.views._table import (
+    center, money, repopulating, right, selected_record, setup_record_table,
+)
 
 
 class PaymentsView(QWidget):
@@ -47,11 +49,11 @@ class PaymentsView(QWidget):
         btn_bar.addWidget(self._search)
         layout.addLayout(btn_bar)
 
-        self._table = QTableWidget(0, 4)
-        self._table.setHorizontalHeaderLabels(["Bill", "Amount", "Date", "Notes"])
+        self._table = QTableWidget(0, 5)
+        self._table.setHorizontalHeaderLabels(["Bill", "Amount", "Date", "For", "Notes"])
         self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self._table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        setup_record_table(self._table)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setAlternatingRowColors(True)
         self._table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
@@ -109,26 +111,33 @@ class PaymentsView(QWidget):
         if query:
             rows = [r for r in rows if query in self._haystack(r)]
         self._rows = rows
-        self._table.setSortingEnabled(False)
-        self._table.setRowCount(len(self._rows))
-        for row, rec in enumerate(self._rows):
-            amount_item = right(money(rec['amount']), float(rec['amount']))
-            date_item = center(rec["paid_date"])
-            bill_item = QTableWidgetItem(rec["bill_name"] or "Manual")
-            bill_item.setData(Qt.ItemDataRole.UserRole, rec)
-            self._table.setItem(row, 0, bill_item)
-            self._table.setItem(row, 1, amount_item)
-            self._table.setItem(row, 2, date_item)
-            self._table.setItem(row, 3, QTableWidgetItem(rec["notes"] or ""))
-        self._table.setSortingEnabled(True)
+        with repopulating(self._table):
+            self._table.setRowCount(len(self._rows))
+            for row, rec in enumerate(self._rows):
+                bill_item = QTableWidgetItem(rec["bill_name"] or "Manual")
+                bill_item.setData(Qt.ItemDataRole.UserRole, rec)
+                self._table.setItem(row, 0, bill_item)
+                self._table.setItem(row, 1, right(money(rec["amount"]), float(rec["amount"])))
+                self._table.setItem(row, 2, center(rec["paid_date"]))
+                self._table.setItem(row, 3, center(self._covers(rec), rec["for_month"]))
+                self._table.setItem(row, 4, QTableWidgetItem(rec["notes"] or ""))
 
     @staticmethod
-    def _haystack(rec: dict) -> str:
+    def _covers(rec: dict) -> str:
+        """The month's bill a payment covers, e.g. "Jan 2027" ("" with no bill)."""
+        if rec["bill_id"] is None:
+            return ""
+        year, month = rec["for_month"].split("-")
+        return date(int(year), int(month), 1).strftime("%b %Y")
+
+    @classmethod
+    def _haystack(cls, rec: dict) -> str:
         """Lowercased, searchable text spanning a payment's display fields."""
         return " ".join((
             rec["bill_name"] or "Manual",
             money(rec['amount']),
             rec["paid_date"] or "",
+            cls._covers(rec),
             rec["notes"] or "",
         )).lower()
 
@@ -145,11 +154,7 @@ class PaymentsView(QWidget):
             self.data_changed.emit()
 
     def _selected_row(self) -> dict | None:
-        row = self._table.currentRow()
-        if row < 0 or not self._table.selectedItems():
-            return None
-        item = self._table.item(row, 0)
-        return item.data(Qt.ItemDataRole.UserRole) if item else None
+        return selected_record(self._table)
 
     def _on_edit(self) -> None:
         rec = self._selected_row()
