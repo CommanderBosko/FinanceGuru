@@ -1,7 +1,7 @@
 from decimal import Decimal
 
 from financeguru.models.bill import Bill
-from financeguru.models.payment import Payment
+from financeguru.models.payment import MonthPaid, Payment
 from financeguru.repositories import bills, payments
 
 
@@ -116,15 +116,25 @@ def test_paid_by_bill_and_month_groups_by_the_month_covered_not_the_date_paid():
     payments.add(Payment(amount=Decimal("5"), paid_date="2026-12-31", bill_id=None))
 
     assert payments.paid_by_bill_and_month() == {
-        a: {"2026-12": Decimal("80"), "2027-01": Decimal("80")},
-        b: {"2026-12": Decimal("40")},
+        a: {"2026-12": MonthPaid(Decimal("80")), "2027-01": MonthPaid(Decimal("80"))},
+        b: {"2026-12": MonthPaid(Decimal("40"))},
     }
 
 
-def test_total_for_month_counts_by_date_paid():
+def test_one_payment_in_full_settles_the_month_it_shares():
+    a = _bill()
+    payments.add(Payment(amount=Decimal("30"), paid_date="2026-12-01", bill_id=a))
+    last = payments.add(Payment(amount=Decimal("40"), paid_date="2026-12-20", bill_id=a, in_full=True))
+    assert payments.paid_by_bill_and_month() == {a: {"2026-12": MonthPaid(Decimal("70"), True)}}
+    assert payments.paid_by_bill_and_month(exclude_id=last) == {a: {"2026-12": MonthPaid(Decimal("30"))}}
+
+
+def test_a_bill_payment_counts_once_in_the_month_it_covers():
     a = _bill()
     payments.add(Payment(amount=Decimal("80"), paid_date="2026-12-30", bill_id=a, for_month="2027-01"))
+    payments.add(Payment(amount=Decimal("70"), paid_date="2026-12-02", bill_id=a, for_month="2026-11"))
     payments.add(Payment(amount=Decimal("5"), paid_date="2026-12-31", bill_id=None))
-    assert payments.total_for_month(2026, 12) == Decimal("85")
-    assert payments.total_for_month(2026, 12, unlinked_only=True) == Decimal("5")
-    assert payments.total_for_month(2027, 1) == Decimal("0")
+    assert payments.total_for_month(2026, 11) == Decimal("70")
+    assert payments.total_for_month(2026, 12) == Decimal("5")
+    assert payments.total_for_month(2027, 1) == Decimal("80")
+    assert payments.total_for_month(2027, 1, unlinked_only=True) == Decimal("0")

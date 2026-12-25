@@ -282,12 +282,13 @@ class BillsView(QWidget):
         if bill is None:
             return
         today = date.today()
-        # The month on screen is the one being paid; under "All" it's whichever
-        # cycle is closest to today.
-        cycle = self._current_key or cycle_for(bill, today)
+        # The month on screen is the one being paid; under "All" it's an overdue
+        # cycle if there is one, else the closest to today.
+        paid = payment_repo.paid_by_bill_and_month()
+        cycle = self._current_key or cycle_for(bill, today, paid.get(bill.id, {}))
         month_name = date(*cycle, 1).strftime("%B %Y")
         goal = next((g for g in goal_repo.get_all() if g.bill_id == bill.id), None)
-        due = bill_due(bill, goal, payment_repo.paid_by_bill_and_month(), *cycle)
+        due = bill_due(bill, goal, paid, *cycle)
 
         amount = due.remaining
         if due.settled or amount <= 0:
@@ -310,6 +311,7 @@ class BillsView(QWidget):
             amount=amount,
             paid_date=today.isoformat(),
             for_month=month_key(*cycle),
+            in_full=True,
         ))
         QMessageBox.information(
             self, "Payment Recorded",

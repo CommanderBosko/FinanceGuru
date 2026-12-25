@@ -2,14 +2,14 @@ from datetime import date
 
 from PySide6.QtCore import QDate
 from PySide6.QtWidgets import (
-    QComboBox, QDateEdit, QDialog, QDialogButtonBox,
+    QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFormLayout, QTextEdit, QVBoxLayout,
 )
 
-from financeguru.budget import suggested_cycle
+from financeguru.budget import paid_toward, suggested_cycle
 from financeguru.models.bill import Bill
 from financeguru.models.payment import Payment
-from financeguru.money import MAX_AMOUNT, cents
+from financeguru.money import MAX_AMOUNT, ZERO, cents
 from financeguru.repositories import bills as bill_repo
 from financeguru.repositories import payments as payment_repo
 
@@ -47,10 +47,12 @@ class PaymentDialog(QDialog):
         self._payment_id: int | None = payment["id"] if payment else None
         self._category: str | None = payment["category"] if payment else None
         self._bills: list[Bill] = bill_repo.get_all()
-        self._paid = payment_repo.paid_by_bill_and_month()
+        # What the other payments already cover.
+        self._paid = payment_repo.paid_by_bill_and_month(exclude_id=self._payment_id)
         # Once the user picks the month themselves (or it was stored earlier),
         # changing the date or bill must not overwrite it.
         self._month_chosen = False
+        self._in_full_chosen = False  # same, for the "Paid in full" box
 
         self._form = form = QFormLayout()
 
@@ -77,6 +79,12 @@ class PaymentDialog(QDialog):
         )
         form.addRow("For month", self._for_month)
 
+        self._in_full = QCheckBox("Paid in full")
+        self._in_full.setToolTip(
+            "Nothing more is owed for this month. Tick it when a bill came to less than usual."
+        )
+        form.addRow("", self._in_full)
+
         self._notes = QTextEdit()
         self._notes.setFixedHeight(64)
         form.addRow("Notes", self._notes)
@@ -84,6 +92,8 @@ class PaymentDialog(QDialog):
         self._bill_combo.currentIndexChanged.connect(self._on_bill_changed)
         self._date.dateChanged.connect(self._suggest_month)
         self._for_month.dateChanged.connect(self._on_month_chosen)
+        self._amount.valueChanged.connect(self._suggest_in_full)
+        self._in_full.clicked.connect(self._on_in_full_chosen)
 
         if payment:
             self._prefill(payment)
@@ -111,6 +121,12 @@ class PaymentDialog(QDialog):
         self._date.setDate(QDate.fromString(payment["paid_date"], "yyyy-MM-dd"))
         self._for_month.setDate(QDate.fromString(f"{payment['for_month']}-01", "yyyy-MM-dd"))
         self._month_chosen = bill_id is not None
+        self._suggest_in_full()
+        if bill_id is not None and payment["in_full"] != self._in_full.isChecked():
+            # Stored against what the amount suggests, so it was a decision:
+            # correcting the amount must not undo it.
+            self._in_full.setChecked(payment["in_full"])
+            self._in_full_chosen = True
         self._notes.setPlainText(payment["notes"] or "")
 
     def _on_bill_changed(self, index: int) -> None:
@@ -122,20 +138,37 @@ class PaymentDialog(QDialog):
 
     def _show_month_row(self) -> None:
         # Without a bill there's no month's bill to cover.
-        self._form.setRowVisible(self._for_month, self._bill_combo.currentData() is not None)
+        linked = self._bill_combo.currentData() is not None
+        self._form.setRowVisible(self._for_month, linked)
+        self._form.setRowVisible(self._in_full, linked)
 
     def _suggest_month(self) -> None:
         bill: Bill | None = self._bill_combo.currentData()
         if bill is None or self._month_chosen:
+            self._suggest_in_full()
             return
         paid_on = date.fromisoformat(self._date.date().toString("yyyy-MM-dd"))
         year, month = suggested_cycle(bill, paid_on, self._paid.get(bill.id, {}))
         self._for_month.blockSignals(True)  # a suggestion isn't the user choosing
         self._for_month.setDate(QDate(year, month, 1))
         self._for_month.blockSignals(False)
+        self._suggest_in_full()
 
     def _on_month_chosen(self) -> None:
         self._month_chosen = True
+        self._suggest_in_full()
+
+    def _suggest_in_full(self) -> None:
+        bill: Bill | None = self._bill_combo.currentData()
+        if bill is None or self._in_full_chosen:
+            return
+        month = self._for_month.date()
+        others = paid_toward(bill, month.year(), month.month(), self._paid.get(bill.id, {}))
+        total = cents(self._amount.value()) + (others.total if others else ZERO)
+        self._in_full.setChecked(total >= bill.amount)
+
+    def _on_in_full_chosen(self) -> None:
+        self._in_full_chosen = True
 
     def payment(self) -> Payment:
         bill: Bill | None = self._bill_combo.currentData()
@@ -147,5 +180,6 @@ class PaymentDialog(QDialog):
             for_month=self._for_month.date().toString("yyyy-MM") if bill else None,
             # Linking to a bill hands the category back to that bill.
             category=None if bill else self._category,
+            in_full=bill is not None and self._in_full.isChecked(),
             notes=self._notes.toPlainText().strip() or None,
         )

@@ -10,10 +10,11 @@ from decimal import Decimal
 
 from financeguru.models.bill import Bill
 from financeguru.models.goal import Goal
+from financeguru.models.payment import MonthPaid
 from financeguru.money import ZERO
 
-# {bill_id: {"YYYY-MM": total paid toward that month}}
-PaidByBill = dict[int, dict[str, Decimal]]
+# {bill_id: {"YYYY-MM": what was paid toward that month}}
+PaidByBill = dict[int, dict[str, MonthPaid]]
 
 
 def month_key(year: int, month: int) -> str:
@@ -26,17 +27,18 @@ class BillDue:
     bill: Bill
     amount: Decimal
     paid: Decimal | None    # None = no payment recorded (distinct from $0 paid)
+    in_full: bool = False   # marked as paid in full, whatever `amount` is now
 
     @property
     def settled(self) -> bool:
-        return self.paid is not None and self.paid >= self.amount
+        return self.paid is not None and (self.in_full or self.paid >= self.amount)
 
     @property
     def remaining(self) -> Decimal:
         return ZERO if self.settled else self.amount - (self.paid or ZERO)
 
 
-def paid_toward(bill: Bill, year: int, month: int, by_month: dict[str, Decimal]) -> Decimal | None:
+def paid_toward(bill: Bill, year: int, month: int, by_month: dict[str, MonthPaid]) -> MonthPaid | None:
     """What has been paid toward `bill`'s cycle due in the given month.
 
     A one-time bill has a single cycle, so every payment counts. A yearly bill's
@@ -44,12 +46,14 @@ def paid_toward(bill: Bill, year: int, month: int, by_month: dict[str, Decimal])
     """
     key = month_key(year, month)
     if bill.recurrence == "one-time":
-        amounts = list(by_month.values())
+        months = list(by_month.values())
     elif bill.recurrence == "yearly":
-        amounts = [a for m, a in by_month.items() if key <= m < month_key(year + 1, month)]
+        months = [p for m, p in by_month.items() if key <= m < month_key(year + 1, month)]
     else:
-        amounts = [by_month[key]] if key in by_month else []
-    return sum(amounts, ZERO) if amounts else None
+        months = [by_month[key]] if key in by_month else []
+    if not months:
+        return None
+    return MonthPaid(sum((p.total for p in months), ZERO), any(p.in_full for p in months))
 
 
 def bill_due(bill: Bill, goal: Goal | None, paid: PaidByBill, year: int, month: int) -> BillDue:
@@ -66,9 +70,13 @@ def bill_due(bill: Bill, goal: Goal | None, paid: PaidByBill, year: int, month: 
         if (year, month) < (start.year, start.month):
             amount = ZERO
         else:
-            other_months = sum(by_month.values(), ZERO) - (toward or ZERO)
+            other_months = sum((p.total for p in by_month.values()), ZERO)
+            if toward is not None:
+                other_months -= toward.total
             amount = min(amount, max(goal.price - other_months, ZERO))
-    return BillDue(bill, amount, toward)
+    if toward is None:
+        return BillDue(bill, amount, None)
+    return BillDue(bill, amount, toward.total, toward.in_full)
 
 
 def bills_due(
@@ -106,11 +114,21 @@ def bills_carried_over(
     return result
 
 
-def cycle_for(bill: Bill, day: date) -> tuple[int, int]:
-    """The (year, month) cycle of `bill` closest to `day`."""
+def cycle_for(bill: Bill, day: date, by_month: dict[str, MonthPaid]) -> tuple[int, int]:
+    """The (year, month) cycle of `bill` a payment on `day` belongs to.
+
+    A yearly bill the Dashboard still lists as overdue comes first, however long
+    ago it was due: paying it must clear that row, not pay next year's. Otherwise
+    it's whichever due month is closest.
+    """
     if bill.recurrence == "one-time" and bill.due_year is not None and bill.due_month is not None:
         return (bill.due_year, bill.due_month)
     if bill.recurrence == "yearly" and bill.due_month is not None:
+        if bill.overdue_carryover_start(day.year, day.month) is not None:
+            this_year = (day.year, bill.due_month)
+            if not _is_settled(bill, this_year, by_month):
+                return this_year
+
         def distance(year: int) -> int:
             return abs((year - day.year) * 12 + bill.due_month - day.month)
         # Later year first, so an exact half-year tie counts as paying early.
@@ -118,17 +136,19 @@ def cycle_for(bill: Bill, day: date) -> tuple[int, int]:
     return (day.year, day.month)
 
 
-def suggested_cycle(bill: Bill, day: date, by_month: dict[str, Decimal]) -> tuple[int, int]:
+def _is_settled(bill: Bill, cycle: tuple[int, int], by_month: dict[str, MonthPaid]) -> bool:
+    return bill_due(bill, None, {bill.id: by_month} if bill.id is not None else {}, *cycle).settled
+
+
+def suggested_cycle(bill: Bill, day: date, by_month: dict[str, MonthPaid]) -> tuple[int, int]:
     """The cycle a payment made on `day` most likely covers.
 
     Same as ``cycle_for``, except that a monthly bill already settled for this
     month is being paid ahead: December 30's rent payment, with December's already
     in, is January's.
     """
-    year, month = cycle_for(bill, day)
-    if bill.recurrence == "monthly" and BillDue(
-        bill, bill.amount, paid_toward(bill, year, month, by_month)
-    ).settled:
+    year, month = cycle_for(bill, day, by_month)
+    if bill.recurrence == "monthly" and _is_settled(bill, (year, month), by_month):
         return (year + 1, 1) if month == 12 else (year, month + 1)
     return (year, month)
 
@@ -154,8 +174,12 @@ def month_obligation(
     """What bills take out of one specific month's income.
 
     Yearly bills are spread (see ``monthly_bill``); one-time bills count in full
-    in the month they're due; goal bills only while the goal needs them.
+    in the month they're due; goal bills only while the goal needs them. One
+    that's already paid counts as what was really paid, so the figure doesn't
+    change when the month becomes a past one.
     """
     spread = sum((monthly_bill(b) for b in bills if b.recurrence == "yearly"), ZERO)
     due = bills_due(bills, goals, paid, year, month)
-    return spread + sum((d.amount for d in due if d.bill.recurrence != "yearly"), ZERO)
+    return spread + sum(
+        (d.paid if d.settled else d.amount for d in due if d.bill.recurrence != "yearly"), ZERO
+    )

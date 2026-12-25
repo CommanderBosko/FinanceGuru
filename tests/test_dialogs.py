@@ -118,6 +118,32 @@ def test_editing_a_payment_keeps_its_month(rent):
     assert PaymentDialog(payment=payments.get_all()[0]).payment().for_month == "2027-01"
 
 
+def test_paid_in_full_follows_the_amount_until_the_user_decides(rent):
+    dialog = _rent_dialog("2026-12-30")
+    assert dialog.payment().in_full
+    dialog._amount.setValue(1100)
+    assert not dialog.payment().in_full
+    dialog._in_full.click()
+    dialog._amount.setValue(1150)
+    assert dialog.payment().in_full
+
+
+def test_the_last_part_payment_is_paid_in_full(rent):
+    payments.add(Payment(amount=Decimal("1000"), paid_date="2026-12-01", bill_id=rent))
+    dialog = _rent_dialog("2026-12-30")
+    dialog._amount.setValue(200)
+    assert dialog.payment().in_full
+
+
+def test_editing_a_payment_keeps_whether_it_was_in_full(rent):
+    for amount, in_full in (("1100", True), ("1100", False), ("1200", True)):
+        payment_id = payments.add(Payment(amount=Decimal(amount), paid_date="2026-12-30",
+                                          bill_id=rent, in_full=in_full))
+        rec = next(p for p in payments.get_all() if p["id"] == payment_id)
+        assert PaymentDialog(payment=rec).payment().in_full is in_full
+        payments.delete(payment_id)
+
+
 def test_a_payment_with_no_bill_has_no_month_field(rent):
     dialog = PaymentDialog()
     assert not dialog._form.isRowVisible(dialog._for_month)

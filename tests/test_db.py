@@ -222,6 +222,7 @@ def test_restoring_an_older_backup_upgrades_it(tmp_path):
     con = sqlite3.connect(backup)
     con.execute("ALTER TABLE payments DROP COLUMN for_month")
     con.execute("ALTER TABLE payments DROP COLUMN category")
+    con.execute("ALTER TABLE payments DROP COLUMN in_full")
     con.commit()
     con.close()
 
@@ -285,11 +286,13 @@ def test_existing_payments_are_assigned_the_month_they_were_paid_in():
         # Roll back to the shape before payments recorded a month.
         conn.execute("ALTER TABLE payments DROP COLUMN for_month")
         conn.execute("ALTER TABLE payments DROP COLUMN category")
+        conn.execute("ALTER TABLE payments DROP COLUMN in_full")
 
     db.init_db()
 
     rec = payments.get_all()[0]
     assert (rec["for_month"], rec["paid_date"], rec["category"]) == ("2026-06", "2026-06-01", None)
+    assert rec["in_full"] is True  # how every payment used to be treated
 
 
 def test_the_payment_month_migration_never_overwrites_a_chosen_month():
@@ -544,3 +547,28 @@ def test_export_writes_a_csv_for_the_expenses_table(tmp_path):
     written = db.export_all_csv(out)
     names = {p.name for p in written}
     assert "expenses.csv" in names
+
+
+def test_prices_stored_unconverted_for_foreign_listings_are_cleared_once():
+    from financeguru.models.stock import Stock
+    from financeguru.repositories import stocks
+
+    for ticker in ("AAPL", "BRK.B", "VOD.L"):
+        stocks.add(Stock(ticker=ticker, shares=Decimal("1"), purchase_price=Decimal("1"),
+                         purchase_date="2026-01-02"))
+
+    def prices():
+        return {s.ticker: s.last_price for s in stocks.get_all()}
+
+    everything = {t: Decimal("127.05") for t in ("AAPL", "BRK.B", "VOD.L")}
+    stocks.set_last_prices(everything, "2026-06-01")
+    with db.get_connection() as conn:
+        conn.execute("DELETE FROM preferences WHERE key='db.foreign_prices_cleared'")
+
+    db.init_db()
+    assert prices() == {**everything, "VOD.L": None}
+
+    # Prices saved from now on are in dollars and must survive a relaunch.
+    stocks.set_last_prices(everything, "2026-12-25")
+    db.init_db()
+    assert prices() == everything

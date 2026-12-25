@@ -89,6 +89,7 @@ def _ensure_column(conn, table: str, column: str, ddl: str) -> None:
 # this database, for steps that can't be inferred from the schema alone.
 _RENAMES_DONE_KEY = "db.category_renames_done"
 _SEEDED_CATEGORIES_KEY = "db.seeded_categories"
+_FOREIGN_PRICES_CLEARED_KEY = "db.foreign_prices_cleared"
 
 
 def _get_state(conn, key: str) -> str | None:
@@ -223,6 +224,21 @@ def _migrate_payment_months(conn) -> None:
     )
 
 
+def _clear_unconverted_prices(conn) -> None:
+    """Forget, once, the market prices stored for foreign listings.
+
+    They were saved in the listing's own currency (pence for VOD.L) but shown and
+    totalled as dollars. The next refresh stores them converted. A dot marks an
+    exchange suffix, except in US share classes such as BRK.B.
+    """
+    if _get_state(conn, _FOREIGN_PRICES_CLEARED_KEY) is not None:
+        return
+    foreign = "ticker LIKE '%.%' AND UPPER(ticker) NOT GLOB '*.[ABC]'"
+    conn.execute(f"UPDATE stocks SET last_price=NULL, last_price_date=NULL WHERE {foreign}")
+    conn.execute(f"UPDATE stock_tips SET analyst_target=NULL WHERE {foreign}")
+    _set_state(conn, _FOREIGN_PRICES_CLEARED_KEY, "1")
+
+
 def init_db() -> None:
     DB_DIR.mkdir(parents=True, exist_ok=True)
     # Restrict the data directory to the owner; this also covers the -wal/-journal
@@ -261,7 +277,9 @@ def _apply_schema(conn) -> None:
         -- December 30). It decides paid/overdue; spending reports keep using
         -- paid_date. category is normally NULL (a payment inherits its bill's);
         -- it's set when a deleted goal's contributions outlive the bill, so they
-        -- keep counting as Savings instead of turning into spending.
+        -- keep counting as Savings instead of turning into spending. in_full
+        -- means nothing more is owed for that month; it defaults to 1 because the
+        -- payments that predate it were all treated that way.
         -- (Kept out here because SQLite stores comments written inside the
         -- parentheses, and one before the last column breaks DROP COLUMN.)
         CREATE TABLE IF NOT EXISTS payments (
@@ -271,7 +289,8 @@ def _apply_schema(conn) -> None:
             paid_date   TEXT    NOT NULL,
             notes       TEXT,
             for_month   TEXT    NOT NULL DEFAULT '',
-            category    TEXT
+            category    TEXT,
+            in_full     INTEGER NOT NULL DEFAULT 1
         );
 
         CREATE TABLE IF NOT EXISTS stocks (
@@ -417,7 +436,9 @@ def _apply_schema(conn) -> None:
     _migrate_goal_start_dates(conn)
     _ensure_column(conn, "payments", "for_month", "for_month TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "payments", "category", "category TEXT")
+    _ensure_column(conn, "payments", "in_full", "in_full INTEGER NOT NULL DEFAULT 1")
     _migrate_payment_months(conn)
+    _clear_unconverted_prices(conn)
 
     # Wipe pre-pay_date income rows (see _migrate_income_to_pay_date), then
     # add the column and drop whatever legacy shape the table was in.

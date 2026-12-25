@@ -131,3 +131,15 @@ def test_a_goal_that_has_not_started_does_not_reduce_extra(view):
     )
     view.refresh()
     assert view._lbl_bills.text() == "Monthly Bills\n−$900.00"
+
+
+def test_rent_paid_early_is_not_subtracted_from_two_months(view):
+    today = date.today()
+    last = (today.year - (today.month == 1), (today.month - 2) % 12 + 1)
+    rent = bill_repo.get_all()[0].id
+    payment_repo.add(Payment(amount=Decimal("900"), paid_date=f"{last[0]}-{last[1]:02d}-28",
+                             bill_id=rent, for_month=today.isoformat()[:7]))
+    view.select_month(*last)
+    assert view._lbl_bills.text() == "Bills Paid\n−$0.00"
+    view.select_month(today.year, today.month)
+    assert view._lbl_bills.text() == "Monthly Bills\n−$900.00"

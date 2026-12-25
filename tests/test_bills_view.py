@@ -378,3 +378,22 @@ def test_mark_paid_after_a_partial_payment_records_the_rest(view, monkeypatch):
     _select(view, "Rent")
     assert _mark_paid(view, monkeypatch) == []
     assert sorted(p["amount"] for p in payment_repo.get_all()) == [Decimal("100"), Decimal("1100")]
+
+
+def test_mark_paid_under_all_clears_an_overdue_yearly_bill(view, monkeypatch):
+    # In December next March is the closer due month, but last March is owed.
+    import financeguru.views.bills_view as bills_view
+
+    class _December(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 25)
+
+    monkeypatch.setattr(bills_view, "date", _December)
+    bill_repo.add(Bill(name="Insurance", amount=Decimal("600"), due_day=1, due_month=3,
+                       recurrence="yearly"))
+    view.select_all()
+    _select(view, "Insurance")
+    _mark_paid(view, monkeypatch)
+    assert _paid() == [("Insurance", "2026-03", Decimal("600"))]
+    assert payment_repo.get_all()[0]["in_full"] is True
