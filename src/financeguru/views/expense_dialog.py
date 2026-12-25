@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
 
 from financeguru.categories import DEFAULT_CATEGORY
 from financeguru.models.expense import Expense
-from financeguru.money import cents
+from financeguru.money import MAX_AMOUNT, cents
 from financeguru.repositories import categories as category_repo
 
 
@@ -21,7 +21,7 @@ class ExpenseDialog(QDialog):
 
         self._amount = QDoubleSpinBox()
         self._amount.setPrefix("$")
-        self._amount.setRange(0.0, 99_999.99)
+        self._amount.setRange(0.0, MAX_AMOUNT)
         self._amount.setDecimals(2)
         form.addRow("Amount", self._amount)
 

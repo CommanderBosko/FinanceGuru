@@ -13,7 +13,9 @@ from decimal import Decimal
 
 import pytest
 
+from financeguru.models.bill import Bill
 from financeguru.models.payment import Payment
+from financeguru.repositories import bills as bill_repo
 from financeguru.repositories import payments as payment_repo
 from financeguru.views.payments_view import PaymentsView
 
@@ -52,7 +54,7 @@ def test_selecting_all_shows_full_history(view):
 def test_selecting_a_past_month_shows_only_that_month(view):
     view.select_month(2025, 1)
     assert view._table.rowCount() == 1
-    assert view._table.item(0, 3).text() == "old power bill"
+    assert view._table.item(0, 4).text() == "old power bill"
 
 
 def test_search_filters_across_display_fields(view):
@@ -60,7 +62,7 @@ def test_search_filters_across_display_fields(view):
 
     view._search.setText("power")            # notes
     assert view._table.rowCount() == 1
-    assert view._table.item(0, 3).text() == "old power bill"
+    assert view._table.item(0, 4).text() == "old power bill"
 
     view._search.setText("$12.00")           # displayed amount
     assert view._table.rowCount() == 1
@@ -77,3 +79,22 @@ def test_search_chains_with_month_filter(view):
     # active, it must stay hidden even though search alone would match it.
     view._search.setText("power")
     assert view._table.rowCount() == 0
+
+
+def test_the_month_a_payment_covers_is_shown_and_searchable(view):
+    rent = bill_repo.add(Bill(name="Rent", amount=Decimal("1200"), due_day=1))
+    payment_repo.add(Payment(amount=Decimal("1200"), paid_date="2026-12-30", bill_id=rent,
+                             for_month="2027-01"))
+    view.select_all()
+    view._search.setText("jan 2027")
+    assert view._table.rowCount() == 1
+    assert view._table.item(0, 3).text() == "Jan 2027"
+
+
+def test_a_search_never_moves_the_selection_to_another_payment(view):
+    view.select_all()
+    row = next(r for r in range(view._table.rowCount()) if view._table.item(r, 4).text() == "rent")
+    view._table.selectRow(row)
+    view._search.setText("power")
+    assert view._selected_row() is None
+    assert not view._btn_delete.isEnabled()

@@ -12,9 +12,13 @@ from financeguru.repositories import bills as bill_repo
 from financeguru.repositories import goals as goal_repo
 from financeguru.repositories import notes as note_repo
 from financeguru.views._month_filter import month_entries
-from financeguru.views._table import center
+from financeguru.views._table import (
+    center, repopulating, selected_record, setup_record_table,
+)
 from financeguru.views.context_menu import attach_row_menu
 from financeguru.views.note_dialog import NoteDialog
+
+_NOTE_COL = 1  # the cell each row's Note record is stored on
 
 
 def _bill_target_month(bill: Bill, today: date, goal_start: date | None = None) -> tuple[int, int]:
@@ -80,7 +84,7 @@ class NotesView(QWidget):
         self._table = QTableWidget(0, 3)
         self._table.setHorizontalHeaderLabels(["When", "Note", "Link"])
         self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        setup_record_table(self._table)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setAlternatingRowColors(True)
         layout.addWidget(self._table)
@@ -140,18 +144,21 @@ class NotesView(QWidget):
         }
         today = date.today()
 
-        self._table.setRowCount(len(self._notes))
-        for row, note in enumerate(self._notes):
-            when_item = center(note.created_at.replace("T", " "))
-            note_item = QTableWidgetItem(note.body.replace("\n", " "))
-            note_item.setData(Qt.ItemDataRole.UserRole, note)
-            note_item.setToolTip(note.body)
-            self._table.setItem(row, 0, when_item)
-            self._table.setItem(row, 1, note_item)
-            self._table.setCellWidget(
-                row, 2,
-                self._link_widget(note, bills_by_id, goals_by_id, goal_start_by_bill_id, today),
-            )
+        with repopulating(self._table, _NOTE_COL):
+            self._table.setRowCount(len(self._notes))
+            for row, note in enumerate(self._notes):
+                when_item = center(note.created_at.replace("T", " "))
+                note_item = QTableWidgetItem(note.body.replace("\n", " "))
+                note_item.setData(Qt.ItemDataRole.UserRole, note)
+                note_item.setToolTip(note.body)
+                self._table.setItem(row, 0, when_item)
+                self._table.setItem(row, _NOTE_COL, note_item)
+                self._table.setCellWidget(
+                    row, 2,
+                    self._link_widget(
+                        note, bills_by_id, goals_by_id, goal_start_by_bill_id, today
+                    ),
+                )
 
     def _link_widget(self, note: Note, bills_by_id: dict, goals_by_id: dict,
                       goal_start_by_bill_id: dict, today: date):
@@ -179,11 +186,7 @@ class NotesView(QWidget):
         return None
 
     def _selected_note(self) -> Note | None:
-        row = self._table.currentRow()
-        if row < 0 or not self._table.selectedItems():
-            return None
-        item = self._table.item(row, 1)
-        return item.data(Qt.ItemDataRole.UserRole) if item else None
+        return selected_record(self._table, _NOTE_COL)
 
     def _on_selection_changed(self) -> None:
         enabled = bool(self._table.selectedItems())

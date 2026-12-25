@@ -14,7 +14,10 @@ from decimal import Decimal
 import pytest
 
 from financeguru.models.expense import Expense
+from financeguru.repositories import categories as category_repo
 from financeguru.repositories import expenses as expense_repo
+from financeguru.views.category_dialog import CategoryDialog
+from financeguru.views.expense_dialog import ExpenseDialog
 from financeguru.views.expenses_view import ExpensesView
 
 
@@ -80,3 +83,23 @@ def test_search_chains_with_month_filter(view):
     # active, it must stay hidden even though search alone would match it.
     view._search.setText("concert")
     assert view._table.rowCount() == 0
+
+
+def test_editing_after_a_category_rename_keeps_the_new_name(view, monkeypatch):
+    expense_repo.add(Expense(amount=Decimal("20"), spent_date=date.today().isoformat(),
+                             category="Pets", notes="vet"))
+    view.refresh()
+
+    def rename_pets(self):
+        pets = next(c for c in category_repo.get_all() if c.name == "Pets")
+        category_repo.rename(pets.id, "Animals")
+
+    monkeypatch.setattr(CategoryDialog, "exec", rename_pets)
+    view._on_manage_categories()
+
+    row = next(r for r in range(view._table.rowCount()) if view._table.item(r, 3).text() == "vet")
+    view._table.selectRow(row)
+    monkeypatch.setattr(ExpenseDialog, "exec", lambda self: True)
+    view._on_edit()
+
+    assert next(e for e in expense_repo.get_all() if e.notes == "vet").category == "Animals"

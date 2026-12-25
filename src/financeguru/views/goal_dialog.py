@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
 )
 
 from financeguru.models.goal import Goal
-from financeguru.money import cents
+from financeguru.money import MAX_AMOUNT, cents
 from financeguru.views._table import money
 
 
@@ -27,7 +27,7 @@ class GoalDialog(QDialog):
         form.addRow("Goal:", self._name)
 
         self._price = QDoubleSpinBox()
-        self._price.setRange(0.01, 9_999_999)
+        self._price.setRange(0.01, MAX_AMOUNT)
         self._price.setDecimals(2)
         self._price.setPrefix("$")
         form.addRow("Price:", self._price)
@@ -44,7 +44,13 @@ class GoalDialog(QDialog):
         self._target = QDateEdit(_end_of_month(QDate.currentDate().addMonths(6)))
         self._target.setCalendarPopup(True)
         self._target.setDisplayFormat("MMMM yyyy")
-        self._target.setMinimumDate(QDate.currentDate())
+        # A new goal can't be due in the past, but an existing one may be: a
+        # minimum later than its stored target would silently move the target
+        # (and so the monthly amount) on any edit.
+        earliest = QDate.currentDate()
+        if goal:
+            earliest = min(earliest, QDate.fromString(goal.target_date, "yyyy-MM-dd"))
+        self._target.setMinimumDate(earliest)
         form.addRow("Afford by:", self._target)
 
         self._monthly = QLabel()
@@ -98,6 +104,12 @@ class GoalDialog(QDialog):
         if not self._name.text().strip():
             QMessageBox.information(self, "Name Required", "Give the goal a name.")
             self._name.setFocus()
+            return
+        if self._start.date() > _end_of_month(self._target.date()):
+            QMessageBox.information(
+                self, "Check the Dates", "Saving has to start before the goal's target month ends."
+            )
+            self._start.setFocus()
             return
         self.accept()
 

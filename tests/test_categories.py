@@ -16,10 +16,16 @@ def test_init_db_seeds_canonical_categories_in_order():
     assert category_repo.names() == CATEGORIES
 
 
+def _forget_category_history(conn) -> None:
+    """Make the DB look like one from before init_db() recorded what it had done."""
+    conn.execute("DELETE FROM preferences WHERE key LIKE 'db.%'")
+
+
 def test_rename_migration_renames_category_and_retags_records():
     # Simulate a pre-rename database: roll the seeded names back to the old ones
     # and tag a bill and an expense with them, the way an existing DB would be.
     with db.get_connection() as conn:
+        _forget_category_history(conn)
         conn.execute("UPDATE categories SET name='Food' WHERE name='Groceries'")
         conn.execute("UPDATE categories SET name='Eating out' WHERE name='Restaurants'")
     bid = bill_repo.add(Bill(name="Lunch", amount=Decimal("9"), due_day=1, category="Eating out"))
@@ -38,6 +44,7 @@ def test_rename_migration_does_not_clobber_an_existing_new_name():
     # If the user already made a "Groceries" category, the old "Food" is left
     # alone rather than triggering a UNIQUE collision.
     with db.get_connection() as conn:
+        _forget_category_history(conn)
         conn.execute("UPDATE categories SET name='Food' WHERE name='Groceries'")
     category_repo.add("Groceries")
 
@@ -66,6 +73,7 @@ def test_new_seeded_category_is_backfilled_into_an_older_db_before_savings():
     # its row is absent and Savings/Other sit one position earlier. The backfill
     # takes Savings' position, so the order relies on the name tie-break.
     with db.get_connection() as conn:
+        _forget_category_history(conn)
         conn.execute("DELETE FROM categories WHERE name='Online Shopping'")
         conn.execute(
             "UPDATE categories SET position = position - 1"
@@ -79,6 +87,7 @@ def test_new_seeded_category_is_backfilled_into_an_older_db_before_savings():
 
 def test_seeding_leaves_a_user_made_category_of_the_same_name_alone():
     with db.get_connection() as conn:
+        _forget_category_history(conn)
         conn.execute("DELETE FROM categories WHERE name='Online Shopping'")
     category_repo.add("Online Shopping")  # user created it themselves
 
@@ -142,3 +151,40 @@ def test_delete_protected_category_is_a_no_op():
     savings = next(c for c in category_repo.get_all() if c.name == SAVINGS_CATEGORY)
     category_repo.delete(savings.id)
     assert SAVINGS_CATEGORY in category_repo.names()
+
+
+def _id(name: str) -> int:
+    return next(c.id for c in category_repo.get_all() if c.name == name)
+
+
+def test_renaming_groceries_to_food_survives_the_next_launch():
+    # "Food" is also the old name in a one-time migration, which used to run on
+    # every launch and undo this.
+    category_repo.rename(_id("Groceries"), "Food")
+    expense_repo.add(Expense(amount=Decimal("5"), spent_date="2026-12-01", category="Food"))
+
+    db.init_db()
+
+    assert "Food" in category_repo.names() and "Groceries" not in category_repo.names()
+    assert expense_repo.get_all()[0].category == "Food"
+
+
+def test_renamed_and_deleted_seeded_categories_do_not_come_back():
+    category_repo.rename(_id("Pets"), "Dog")
+    category_repo.delete(_id("Online Shopping"))
+
+    db.init_db()
+
+    names = category_repo.names()
+    assert "Dog" in names
+    assert "Pets" not in names and "Online Shopping" not in names
+
+
+def test_a_category_added_to_the_seed_list_later_still_reaches_existing_databases(monkeypatch):
+    category_repo.delete(_id("Pets"))
+    monkeypatch.setattr(db, "CATEGORIES", [*CATEGORIES, "Childcare"])
+
+    db.init_db()
+
+    assert "Childcare" in category_repo.names()
+    assert "Pets" not in category_repo.names()

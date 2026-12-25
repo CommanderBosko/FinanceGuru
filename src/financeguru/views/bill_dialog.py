@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QComboBox, QMessageBox, QSpinBox, QTextEdit, QVBoxLayout,
 )
 from financeguru.models.bill import Bill
-from financeguru.money import cents
+from financeguru.money import MAX_AMOUNT, cents
 from financeguru.repositories import categories as category_repo
 
 
@@ -14,6 +14,9 @@ class BillDialog(QDialog):
     def __init__(self, parent=None, bill: Bill | None = None):
         super().__init__(parent)
         self._bill_id = bill.id if bill else None
+        # Not editable here, so carry it through: rebuilding the Bill without it
+        # would switch an inactive bill back on.
+        self._is_active = bill.is_active if bill else True
         self.setWindowTitle("Edit Bill" if bill else "Add Bill")
         self.setMinimumWidth(360)
 
@@ -24,7 +27,7 @@ class BillDialog(QDialog):
 
         self._amount = QDoubleSpinBox()
         self._amount.setPrefix("$")
-        self._amount.setRange(0.0, 99_999.99)
+        self._amount.setRange(0.0, MAX_AMOUNT)
         self._amount.setDecimals(2)
         self._amount.setValue(float(bill.amount) if bill else 0.0)
         form.addRow("Amount", self._amount)
@@ -69,7 +72,10 @@ class BillDialog(QDialog):
             self._category.setCurrentText(bill.category)
         form.addRow("Category", self._category)
 
-        self._notes = QTextEdit(bill.notes or "" if bill else "")
+        # setPlainText, not QTextEdit(text): the constructor parses HTML, which
+        # drops line breaks and anything in <angle brackets>.
+        self._notes = QTextEdit()
+        self._notes.setPlainText(bill.notes or "" if bill else "")
         self._notes.setFixedHeight(64)
         form.addRow("Notes", self._notes)
 
@@ -108,6 +114,7 @@ class BillDialog(QDialog):
             due_month=self._due_month.currentData() if needs_month else None,
             due_year=self._due_year.value() if recurrence == "one-time" else None,
             recurrence=recurrence,
+            is_active=self._is_active,
             category=self._category.currentText(),
             notes=self._notes.toPlainText().strip() or None,
         )

@@ -10,14 +10,23 @@ def months_remaining(target_date: str, today: date | None = None) -> int:
 
     Counts whole calendar months between the reference month and the target
     month, floored at 1 so a goal due that same month (or already past) still
-    yields a single contribution rather than a divide-by-zero. ``today`` is
-    just the reference point — callers pass either the real current date or a
-    goal's ``start_date`` depending on what they're measuring.
+    yields a single contribution rather than a negative count.
     """
     today = today or date.today()
     target = date.fromisoformat(target_date)
     months = (target.year - today.year) * 12 + (target.month - today.month)
     return max(months, 1)
+
+
+def contribution_count(start_date: str, target_date: str) -> int:
+    """How many monthly contributions fall between the two dates, inclusive.
+
+    The start month counts: the goal's mirrored bill is due at month's end from
+    the month saving starts through the target month.
+    """
+    start = date.fromisoformat(start_date)
+    target = date.fromisoformat(target_date)
+    return max((target.year - start.year) * 12 + (target.month - start.month) + 1, 1)
 
 
 @dataclass
@@ -38,6 +47,5 @@ class Goal:
         changes if the goal itself is edited. Rounded up to the cent so the
         contributions always fully fund the price.
         """
-        start = date.fromisoformat(self.start_date)
-        months = months_remaining(self.target_date, start)
-        return (self.price / months).quantize(CENT, rounding=ROUND_UP)
+        count = contribution_count(self.start_date, self.target_date)
+        return (self.price / count).quantize(CENT, rounding=ROUND_UP)

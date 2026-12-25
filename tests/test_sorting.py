@@ -113,7 +113,7 @@ def test_payments_amount_sorts_numerically_and_delete_targets_correct_row(qapp, 
     payment_repo.add(Payment(amount=Decimal("40.00"), paid_date=today, notes="small"))
     view = PaymentsView()
     _sort(view._table, 1)  # Amount
-    assert _col_texts(view._table, 3) == ["small", "big"]
+    assert _col_texts(view._table, 4) == ["small", "big"]
     view._table.selectRow(0)
     rec = view._selected_row()
     assert rec["notes"] == "small"

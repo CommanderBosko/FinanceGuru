@@ -1,11 +1,11 @@
 from PySide6.QtCore import QDate
 from PySide6.QtWidgets import (
     QDateEdit, QDialog, QDialogButtonBox, QDoubleSpinBox,
-    QFormLayout, QLineEdit, QTextEdit, QVBoxLayout,
+    QFormLayout, QLineEdit, QMessageBox, QTextEdit, QVBoxLayout,
 )
 
 from financeguru.models.income import Income
-from financeguru.money import cents
+from financeguru.money import MAX_AMOUNT, cents
 
 
 class IncomeDialog(QDialog):
@@ -23,7 +23,7 @@ class IncomeDialog(QDialog):
 
         self._amount = QDoubleSpinBox()
         self._amount.setPrefix("$")
-        self._amount.setRange(0.0, 9_999_999.99)
+        self._amount.setRange(0.0, MAX_AMOUNT)
         self._amount.setDecimals(2)
         self._amount.setValue(float(income.amount) if income else 0.0)
         form.addRow("Amount", self._amount)
@@ -35,19 +35,27 @@ class IncomeDialog(QDialog):
         self._pay_date.setDisplayFormat("yyyy-MM-dd")
         form.addRow("Date", self._pay_date)
 
-        self._notes = QTextEdit(income.notes or "" if income else "")
+        self._notes = QTextEdit()  # its constructor would parse the text as HTML
+        self._notes.setPlainText(income.notes or "" if income else "")
         self._notes.setFixedHeight(64)
         form.addRow("Notes", self._notes)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.accepted.connect(self.accept)
+        buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(buttons)
+
+    def _on_accept(self) -> None:
+        if not self._name.text().strip():
+            QMessageBox.information(self, "Source Required", "Say where the paycheck came from.")
+            self._name.setFocus()
+            return
+        self.accept()
 
     def income(self) -> Income:
         return Income(

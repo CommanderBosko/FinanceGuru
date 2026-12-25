@@ -145,7 +145,160 @@ def test_restore_rejects_a_non_financeguru_sqlite_file(tmp_path):
     assert [b.name for b in bills.get_all()] == ["Power"]
 
 
+def test_restore_rejects_a_damaged_backup_and_leaves_live_data_alone(tmp_path):
+    _seed()
+    backup = tmp_path / "backup.db"
+    db.backup_database(backup)
+    con = sqlite3.connect(backup)
+    page = con.execute("SELECT rootpage FROM sqlite_master WHERE name='bills'").fetchone()[0]
+    size = con.execute("PRAGMA page_size").fetchone()[0]
+    con.close()
+    # Damage one table's page: the header and table list still read fine, which
+    # is all restore used to look at.
+    data = bytearray(backup.read_bytes())
+    data[(page - 1) * size : page * size] = b"\xff" * size
+    backup.write_bytes(data)
+
+    with pytest.raises(ValueError, match="damaged"):
+        db.restore_database(backup)
+
+    assert [b.name for b in bills.get_all()] == ["Power"]
+    assert _leftovers() == []
+
+
+def test_restore_rejects_a_file_with_the_right_tables_but_wrong_columns(tmp_path):
+    _seed()
+    fake = tmp_path / "fake.db"
+    con = sqlite3.connect(fake)
+    for table in _CORE_TABLES:
+        con.execute(f"CREATE TABLE {table} (id INTEGER)")
+    con.commit()
+    con.close()
+
+    with pytest.raises(ValueError):
+        db.restore_database(fake)
+
+    assert [b.name for b in bills.get_all()] == ["Power"]
+    assert _leftovers() == []
+
+
+def test_restore_of_a_missing_path_does_not_create_it(tmp_path):
+    with pytest.raises(ValueError, match="No such file"):
+        db.restore_database(tmp_path / "nope.db")
+    assert not (tmp_path / "nope.db").exists()
+
+
+def test_restore_reports_where_the_safety_copy_is(tmp_path):
+    _seed()
+    backup = tmp_path / "backup.db"
+    db.backup_database(backup)
+    bills.add(Bill(name="Extra", amount=Decimal("5.00"), due_day=1))
+
+    safety = db.restore_database(backup)
+
+    con = sqlite3.connect(safety)
+    try:
+        assert con.execute("SELECT COUNT(*) FROM bills").fetchone() == (2,)
+    finally:
+        con.close()
+
+
+def test_restore_can_replace_a_damaged_live_database(tmp_path):
+    # The likeliest reason to restore at all.
+    _seed()
+    backup = tmp_path / "backup.db"
+    db.backup_database(backup)
+    db.DB_PATH.write_bytes(b"not a database" * 500)
+
+    db.restore_database(backup)
+
+    assert [b.name for b in bills.get_all()] == ["Power"]
+
+
+def test_restoring_an_older_backup_upgrades_it(tmp_path):
+    _seed()
+    backup = tmp_path / "backup.db"
+    db.backup_database(backup)
+    con = sqlite3.connect(backup)
+    con.execute("ALTER TABLE payments DROP COLUMN for_month")
+    con.execute("ALTER TABLE payments DROP COLUMN category")
+    con.commit()
+    con.close()
+
+    db.restore_database(backup)
+
+    assert payments.get_all()[0]["for_month"] == "2026-06"
+
+
+def _leftovers() -> list[str]:
+    """Temp files a failed backup/restore should have cleaned up."""
+    return [p.name for p in db.DB_DIR.rglob(".financeguru-*")]
+
+
 # --- auto_backup -----------------------------------------------------------
+
+def test_a_failed_auto_backup_leaves_nothing_behind_and_is_retried(monkeypatch):
+    _seed()
+
+    def full_disk(*args):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with monkeypatch.context() as m:
+        m.setattr(db, "_require_intact", full_disk)  # the last step before the rename
+        with pytest.raises(sqlite3.OperationalError):
+            db.auto_backup()
+    assert list((db.DB_DIR / "backups").iterdir()) == []
+
+    # It used to leave a 0-byte file that made this return None all day.
+    assert db.auto_backup() is not None
+
+
+def test_auto_backup_replaces_an_empty_stub_from_an_older_version():
+    _seed()
+    backups_dir = db.DB_DIR / "backups"
+    backups_dir.mkdir()
+    stub = backups_dir / f"financeguru-auto-{datetime.now():%Y%m%d}.db"
+    stub.touch()
+
+    assert db.auto_backup() == stub
+    assert stub.stat().st_size > 0
+
+
+def test_a_failed_backup_does_not_destroy_the_previous_one(tmp_path):
+    _seed()
+    dest = tmp_path / "backup.db"
+    db.backup_database(dest)
+    good = dest.read_bytes()
+    db.DB_PATH.write_bytes(b"not a database" * 500)
+
+    with pytest.raises((ValueError, sqlite3.DatabaseError)):
+        db.backup_database(dest)
+
+    assert dest.read_bytes() == good
+
+
+# --- payments.for_month migration ------------------------------------------
+
+def test_existing_payments_are_assigned_the_month_they_were_paid_in():
+    _seed()
+    with db.get_connection() as conn:
+        # Roll back to the shape before payments recorded a month.
+        conn.execute("ALTER TABLE payments DROP COLUMN for_month")
+        conn.execute("ALTER TABLE payments DROP COLUMN category")
+
+    db.init_db()
+
+    rec = payments.get_all()[0]
+    assert (rec["for_month"], rec["paid_date"], rec["category"]) == ("2026-06", "2026-06-01", None)
+
+
+def test_the_payment_month_migration_never_overwrites_a_chosen_month():
+    bill_id = _seed()
+    payments.add(Payment(amount=Decimal("80"), paid_date="2026-12-30", bill_id=bill_id,
+                         for_month="2027-01"))
+    db.init_db()
+    assert payments.get_all()[0]["for_month"] == "2027-01"
+
 
 def test_auto_backup_writes_dated_owner_only_copy():
     _seed()

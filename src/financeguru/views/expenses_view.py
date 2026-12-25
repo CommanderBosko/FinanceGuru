@@ -12,7 +12,9 @@ from financeguru.views.category_dialog import CategoryDialog
 from financeguru.views.context_menu import attach_row_menu
 from financeguru.views.expense_dialog import ExpenseDialog
 from financeguru.views._month_filter import MonthKey, month_entries, month_prefix
-from financeguru.views._table import money, right
+from financeguru.views._table import (
+    money, repopulating, right, selected_record, setup_record_table,
+)
 
 
 class ExpensesView(QWidget):
@@ -54,7 +56,7 @@ class ExpensesView(QWidget):
         self._table = QTableWidget(0, 4)
         self._table.setHorizontalHeaderLabels(["Amount", "Date", "Category", "Notes"])
         self._table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        setup_record_table(self._table)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setAlternatingRowColors(True)
         self._table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
@@ -111,16 +113,15 @@ class ExpensesView(QWidget):
         if query:
             expenses = [e for e in expenses if query in self._haystack(e)]
         self._expenses = expenses
-        self._table.setSortingEnabled(False)
-        self._table.setRowCount(len(self._expenses))
-        for row, expense in enumerate(self._expenses):
-            amount_item = right(money(expense.amount), float(expense.amount))
-            amount_item.setData(Qt.ItemDataRole.UserRole, expense)
-            self._table.setItem(row, 0, amount_item)
-            self._table.setItem(row, 1, QTableWidgetItem(expense.spent_date))
-            self._table.setItem(row, 2, QTableWidgetItem(expense.category))
-            self._table.setItem(row, 3, QTableWidgetItem(expense.notes or ""))
-        self._table.setSortingEnabled(True)
+        with repopulating(self._table):
+            self._table.setRowCount(len(self._expenses))
+            for row, expense in enumerate(self._expenses):
+                amount_item = right(money(expense.amount), float(expense.amount))
+                amount_item.setData(Qt.ItemDataRole.UserRole, expense)
+                self._table.setItem(row, 0, amount_item)
+                self._table.setItem(row, 1, QTableWidgetItem(expense.spent_date))
+                self._table.setItem(row, 2, QTableWidgetItem(expense.category))
+                self._table.setItem(row, 3, QTableWidgetItem(expense.notes or ""))
 
     @staticmethod
     def _haystack(expense: Expense) -> str:
@@ -133,11 +134,7 @@ class ExpensesView(QWidget):
         )).lower()
 
     def _selected_expense(self) -> Expense | None:
-        row = self._table.currentRow()
-        if row < 0 or not self._table.selectedItems():
-            return None
-        item = self._table.item(row, 0)
-        return item.data(Qt.ItemDataRole.UserRole) if item else None
+        return selected_record(self._table)
 
     def _on_selection_changed(self) -> None:
         enabled = bool(self._table.selectedItems())
@@ -145,9 +142,10 @@ class ExpensesView(QWidget):
             btn.setEnabled(enabled)
 
     def _on_manage_categories(self) -> None:
-        # Pickers read categories from the DB each time they open, so no refresh
-        # of this view is needed after the user edits the category list.
         CategoryDialog(self).exec()
+        # A rename re-tags expenses in the DB. Without re-reading them, editing a
+        # row still on screen would write its old category straight back.
+        self._refresh()
 
     def _on_add(self) -> None:
         dialog = ExpenseDialog(self)

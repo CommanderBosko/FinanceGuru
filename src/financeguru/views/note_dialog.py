@@ -28,7 +28,8 @@ class NoteDialog(QDialog):
 
         self._form = form = QFormLayout()
 
-        self._body = QTextEdit(note.body if note else "")
+        self._body = QTextEdit()  # its constructor would parse the text as HTML
+        self._body.setPlainText(note.body if note else "")
         self._body.setMinimumHeight(120)
         form.addRow("Note", self._body)
 
