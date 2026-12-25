@@ -1,3 +1,31 @@
+## Session: 2026-09-03 — Notes Tab + Global Month Selector (PR #3)
+
+**Focus**: Add a Notes tab (freeform monthly journal entries, Bills-picker-style), then unify all 7 tabs' local month pickers into one global toolbar selector.
+
+### What changed (and why)
+- **Notes tab shipped in two layers**: data first (`Note` model, schema, repository — `65a8830`), then the view (`d284537`) plus the Goals/Bills changes it depends on (`select_month()`, a delete-cascade Yes/No/Cancel prompt when notes link to the item being deleted). A note files under whichever month is currently selected (not necessarily today's), so backfilling a past month works; a linked note shows a "→ Name" indicator whose click switches tabs and drives the target's month to the linked item's own relevant month.
+- **Groundwork for one global picker**: every month-aware tab (Bills, Payments, Expenses, Income, Goals, Notes, Charts, Stock Tips) got a shared `month_keys()`/`select_month()`/`select_all()` contract (`2fbe434`) without changing any tab's own filtering *rule* — pure wiring change, each still independently tested. Then a single `QComboBox` in a `MainWindow` toolbar row (`659c896`) replaced the 7 tabs' own local pickers, its entry list the union of all 8 tabs' `month_keys()`, rebuilt on tab-switch/DB-restore but only re-broadcast when the selection actually changes.
+- **Two bugs caught by a pre-merge full-diff `/code-review high` pass on the whole PR** (not just the last commit): (1) a Goal's mirrored-bill-linked note wasn't counted or actually deleted by `GoalsView`'s delete-cascade prompt, since it only checked the direct `goal_id` link — fixed same-session (`81e207a`), the button's own "Yes" label had been silently lying; (2) clicking a note's cross-month link left every *other* month-aware tab silently showing a stale month next to the now-desynced toolbar, because `_rebuild_month_list`'s change-detection compared the toolbar's own already-synced value against itself — fixed via a new `skip` param on `_broadcast_month` (`d5d0ece`).
+- **9 more findings from that same review were deliberately deferred**, not fixed — pre-existing patterns, narrow edge cases, or already-accepted trade-offs. Full backlog with file:line locations saved to memory (`global-month-selector-followups`) rather than left to rot in a closed PR's review comments.
+- Merged as PR #3 (`c2079b802`). 328 tests, up from 240.
+
+### Decisions
+- Notes' month is the explicitly-selected picker month, never derived from `created_at` — deliberate backfill support.
+- `bill_id`/`goal_id` stayed two hardcoded nullable FKs rather than a general `entity_type`/`entity_id` link mechanism — simplest fit for exactly two targets today; flagged as a scaling cost if a third ever shows up.
+- Global picker re-broadcasts only on actual selection change (not every tab switch) — avoids an eight-tab refresh storm on routine navigation; accepted as negligible-cost on a two-user local-SQLite app even where it does fire unconditionally.
+- Only the cross-tab-navigation staleness bug got fixed pre-merge; the other 9 review findings were triaged and deferred rather than either blocking the merge or being rushed in without proper care.
+
+### Issues / surprises
+- The Goal-mirrored-bill note-undercounting bug was in code from two commits *earlier this same session* (`d284537`), not a hidden pre-existing bug — caught by review before it ever reached `main`.
+
+### Next session
+- Work the `global-month-selector-followups` backlog: highest-value are `goals_view.py:296` (non-atomic Goal+mirrored-Bill delete) and `main_window.py:257` (global month list doesn't rebuild until a tab switch after a same-tab CRUD change).
+- Unrelated carry-forward items unchanged: natalie-laptop `nix flake update` + rebuild, a real-display GUI eyeball of Charts/Expenses, Windows/macOS/Flatpak hardware verification, multi-user data partitioning.
+
+**Commits**: `65a8830..d5d0ece` (5 commits, merged as `c2079b8`)
+
+---
+
 ## Session: 2026-08-31 — `/improve-system` via `manager` agent (skill-tooling only)
 
 **Focus**: Close out a gap since the 2026-08-16 close-out — no app code changed; the only landed work was a `manager`-agent-run `/improve-system` sweep across the Claude-skill layer.

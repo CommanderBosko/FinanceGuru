@@ -4,6 +4,37 @@ _Older entries are in [session-summary-archive.md](session-summary-archive.md)._
 
 ---
 
+## Session: 2026-12-25 — Full Audit: 36 Problems Found and Fixed (PR #7)
+
+**Focus**: "Let's do a full audit on the code", then "Fix all".
+
+### What changed (and why)
+- **Audited everything, read-only first:** app code, tests, packaging and CI. 36 numbered findings, 13 of them serious, the worst reproduced on throwaway databases before being reported.
+- **Data loss fixed:** deleting a goal wiped its payments; a damaged backup "restored" successfully and broke the live database; notes lost text because Qt parsed them as HTML; Mark Paid could pay a neighbouring bill after a refresh.
+- **Wrong figures fixed:** early and part-paid bills on the Dashboard, goal bills charged before the start or after funding, foreign stock quotes shown as dollars, the Stocks total, the debt simulator's unused money, one-time bills missing from Income.
+- **Built in four parallel slices** (data and bills; stocks; debts and charts; startup, rates and packaging), each with regression tests. 348 → 561 tests; 57 of the new or changed ones fail on the old code.
+- **Landed as PR #7** (merge `71a5cc0`). All four CI jobs passed on the PR's head, first run; `main`'s tree is identical.
+
+### Decisions
+- User's choices: fix all 36; a deleted goal's payments are kept; each payment stores the month it covers (over a "paid up to 14 days early counts" rule).
+- Mine: a "Paid in full" box on payments, because comparing with the bill's current amount turned cheaper or re-priced bills back into Overdue. Existing payments count as in full.
+- Stored foreign prices are cleared once at upgrade; they can't be told apart from dollar prices.
+
+### Issues / surprises
+- **The fixes had bugs of their own.** `/code-review high` on the finished branch found four, and screenshots found two that every test had passed (the "For month" arrow stopped at December). The four corrections (`4355f8f`) are tested but were not reviewed again.
+- The first question about early payments was too technical; an everyday example got an answer at once (saved to memory).
+- The docs said no host had been rebuilt, but gaming has (generation 573, app on Qt 6.12), and the NixOS lock already includes the Online Shopping category. Corrected.
+
+### Next session
+- `nix flake update financeguru` in `~/NixOS` (via a PR), rebuild gaming and natalie-laptop, open the app once on each. **Until then the installed app still has these bugs; avoid deleting goals.**
+- Use the new version on a real desktop; confirm natalie-laptop renders dark.
+
+**Commits**: `04c61a0..71a5cc0` (8 commits, including the merge)
+
+Secret-scan: clean (project `secret-scan` skill: working tree + 146 commits, `.gitignore` covers `*.db`/`*.sqlite*`).
+
+---
+
 ## Session: 2026-12-13 (evening) — App Still Light After Rebuild: Landing the Dark-Mode Fix (FinanceGuru #5/#6, NixOS #232)
 
 **Focus**: The user's app was still light after "our latest rebuild" and they asked whether a Rust build would be more consistent. Found the fix PRs had never merged, answered the Rust question, then landed them.
@@ -122,34 +153,6 @@ Secret-scan: clean (project `secret-scan` skill: working tree + 132 commits, `.g
 - Unrelated carry-forward items unchanged: natalie-laptop `nix flake update` + rebuild, a real-display GUI eyeball of Charts/Expenses, Windows/macOS/Flatpak hardware verification, multi-user data partitioning.
 
 **Commits**: `052b38c`, `0e45fff`, plus this round's fix (all built via GitHub's Git Data API — see Issues above)
-
----
-
-## Session: 2026-09-03 — Notes Tab + Global Month Selector (PR #3)
-
-**Focus**: Add a Notes tab (freeform monthly journal entries, Bills-picker-style), then unify all 7 tabs' local month pickers into one global toolbar selector.
-
-### What changed (and why)
-- **Notes tab shipped in two layers**: data first (`Note` model, schema, repository — `65a8830`), then the view (`d284537`) plus the Goals/Bills changes it depends on (`select_month()`, a delete-cascade Yes/No/Cancel prompt when notes link to the item being deleted). A note files under whichever month is currently selected (not necessarily today's), so backfilling a past month works; a linked note shows a "→ Name" indicator whose click switches tabs and drives the target's month to the linked item's own relevant month.
-- **Groundwork for one global picker**: every month-aware tab (Bills, Payments, Expenses, Income, Goals, Notes, Charts, Stock Tips) got a shared `month_keys()`/`select_month()`/`select_all()` contract (`2fbe434`) without changing any tab's own filtering *rule* — pure wiring change, each still independently tested. Then a single `QComboBox` in a `MainWindow` toolbar row (`659c896`) replaced the 7 tabs' own local pickers, its entry list the union of all 8 tabs' `month_keys()`, rebuilt on tab-switch/DB-restore but only re-broadcast when the selection actually changes.
-- **Two bugs caught by a pre-merge full-diff `/code-review high` pass on the whole PR** (not just the last commit): (1) a Goal's mirrored-bill-linked note wasn't counted or actually deleted by `GoalsView`'s delete-cascade prompt, since it only checked the direct `goal_id` link — fixed same-session (`81e207a`), the button's own "Yes" label had been silently lying; (2) clicking a note's cross-month link left every *other* month-aware tab silently showing a stale month next to the now-desynced toolbar, because `_rebuild_month_list`'s change-detection compared the toolbar's own already-synced value against itself — fixed via a new `skip` param on `_broadcast_month` (`d5d0ece`).
-- **9 more findings from that same review were deliberately deferred**, not fixed — pre-existing patterns, narrow edge cases, or already-accepted trade-offs. Full backlog with file:line locations saved to memory (`global-month-selector-followups`) rather than left to rot in a closed PR's review comments.
-- Merged as PR #3 (`c2079b802`). 328 tests, up from 240.
-
-### Decisions
-- Notes' month is the explicitly-selected picker month, never derived from `created_at` — deliberate backfill support.
-- `bill_id`/`goal_id` stayed two hardcoded nullable FKs rather than a general `entity_type`/`entity_id` link mechanism — simplest fit for exactly two targets today; flagged as a scaling cost if a third ever shows up.
-- Global picker re-broadcasts only on actual selection change (not every tab switch) — avoids an eight-tab refresh storm on routine navigation; accepted as negligible-cost on a two-user local-SQLite app even where it does fire unconditionally.
-- Only the cross-tab-navigation staleness bug got fixed pre-merge; the other 9 review findings were triaged and deferred rather than either blocking the merge or being rushed in without proper care.
-
-### Issues / surprises
-- The Goal-mirrored-bill note-undercounting bug was in code from two commits *earlier this same session* (`d284537`), not a hidden pre-existing bug — caught by review before it ever reached `main`.
-
-### Next session
-- Work the `global-month-selector-followups` backlog: highest-value are `goals_view.py:296` (non-atomic Goal+mirrored-Bill delete) and `main_window.py:257` (global month list doesn't rebuild until a tab switch after a same-tab CRUD change).
-- Unrelated carry-forward items unchanged: natalie-laptop `nix flake update` + rebuild, a real-display GUI eyeball of Charts/Expenses, Windows/macOS/Flatpak hardware verification, multi-user data partitioning.
-
-**Commits**: `65a8830..d5d0ece` (5 commits, merged as `c2079b8`)
 
 ---
 
