@@ -8,16 +8,23 @@ timeout, which is what bounds a blocking call (replacing the old daemon-thread
 timeout) so a stalled fetch can't pin the worker thread.
 """
 import time
+import types
+from decimal import Decimal
 
 import pytest
 
 from financeguru import prices
 from financeguru.prices import (
     PriceFetcher,
+    Quote,
     TipFetcher,
     _REQUEST_TIMEOUT_S,
+    _consensus,
     _safe_call,
+    _yahoo_symbol,
+    cancel_fetcher,
     stop_fetcher,
+    to_usd,
 )
 
 
@@ -42,6 +49,103 @@ def test_exception_is_reported_as_failure():
     ok, value = _safe_call(boom)
     assert ok is False
     assert value is None
+
+
+# ---- Quote currencies, symbols and consensus labels (pure) ----
+
+# 1 USD in each currency, the shape repositories.currency_rates returns.
+_RATES = {
+    "USD": Decimal("1"), "GBP": Decimal("0.8"), "JPY": Decimal("150"),
+    "ZAR": Decimal("20"), "ILS": Decimal("4"),
+}
+
+
+@pytest.mark.parametrize("amount, currency, expected", [
+    (110.5, "USD", "110.5"),
+    (3540.0, "JPY", "23.6"),
+    (127.05, "GBP", "158.8125"),
+    (127.05, "GBp", "1.588125"),   # pence — the case is the only difference
+    (127.05, "GBX", "1.588125"),
+    (2000, "ZAc", "1"),
+    (400, "ILA", "1"),
+])
+def test_to_usd_converts_from_the_quoted_unit(amount, currency, expected):
+    assert to_usd(amount, currency, _RATES) == Decimal(expected)
+
+
+def test_to_usd_needs_no_rates_for_dollars():
+    assert to_usd(110.5, "USD", {}) == Decimal("110.5")
+
+
+@pytest.mark.parametrize("currency, rates", [
+    ("KWD", _RATES),
+    (None, _RATES),
+    ("GBP", {}),
+    ("GBP", {"USD": Decimal("1"), "GBP": Decimal("0")}),
+    ("GBP", {"USD": Decimal("1"), "GBP": Decimal("NaN")}),
+])
+def test_to_usd_is_none_without_a_usable_rate(currency, rates):
+    assert to_usd(10, currency, rates) is None
+
+
+@pytest.mark.parametrize("ticker, symbol", [
+    ("BRK.B", "BRK-B"), ("BF.A", "BF-A"), ("BRK-B", "BRK-B"),
+    ("AAPL", "AAPL"), ("VOD.L", "VOD.L"), ("7203.T", "7203.T"), ("BHP.AX", "BHP.AX"),
+])
+def test_only_us_class_shares_are_rewritten_for_yahoo(ticker, symbol):
+    assert _yahoo_symbol(ticker) == symbol
+
+
+@pytest.mark.parametrize("ratings, label", [
+    ((10, 0, 0, 0, 0), "Strong Buy"),
+    ((0, 10, 0, 0, 0), "Buy"),
+    ((0, 0, 10, 0, 0), "Hold"),
+    ((0, 0, 0, 10, 0), "Sell"),
+    ((0, 0, 0, 0, 10), "Strong Sell"),
+    ((1, 1, 1, 0, 0), "Buy"),
+    ((0, 0, 0, 0, 0), None),
+])
+def test_consensus_label(ratings, label):
+    assert _consensus(*ratings) == label
+
+
+def test_consensus_treats_sell_as_the_mirror_of_buy():
+    opposite = {"Strong Buy": "Strong Sell", "Buy": "Sell", "Hold": "Hold",
+                "Sell": "Buy", "Strong Sell": "Strong Buy"}
+    for strong_buy in range(5):
+        for buy in range(5):
+            for hold in range(5):
+                label = _consensus(strong_buy, buy, hold, 0, 0)
+                if label is not None:
+                    assert _consensus(0, 0, hold, buy, strong_buy) == opposite[label]
+
+
+def _fake_yf(requested, *, price=100.0, **info):
+    """A yfinance stand-in recording which symbols are asked for."""
+    def ticker(symbol, session=None):
+        requested.append(symbol)
+        return types.SimpleNamespace(
+            ticker=symbol, fast_info=types.SimpleNamespace(last_price=price, **info))
+    return types.SimpleNamespace(Ticker=ticker)
+
+
+def test_fetch_price_asks_yahoo_for_the_hyphenated_class_share():
+    requested: list = []
+    quote = PriceFetcher._fetch_price(_fake_yf(requested, currency="USD"), "BRK.B", None)
+    assert requested == ["BRK-B"]
+    assert quote == Quote(100.0, "USD")
+
+
+def test_fetch_price_reports_the_quote_currency():
+    quote = PriceFetcher._fetch_price(_fake_yf([], price=127.05, currency="GBp"), "VOD.L", None)
+    assert quote == Quote(127.05, "GBp")
+
+
+def test_missing_currency_is_only_assumed_to_be_dollars_for_us_symbols():
+    # No `currency` attribute at all, so the lookup itself raises.
+    assert PriceFetcher._fetch_price(_fake_yf([]), "AAPL", None).currency == "USD"
+    assert PriceFetcher._fetch_price(_fake_yf([]), "BRK.B", None).currency == "USD"
+    assert PriceFetcher._fetch_price(_fake_yf([]), "VOD.L", None).currency is None
 
 
 # _make_session pulls in curl_cffi, which only exists inside `nix develop`.
@@ -109,7 +213,7 @@ def test_price_fetcher_emits_prices_and_flags_failures(qapp, monkeypatch):
     def fake_fetch(yf, ticker, session):
         if ticker == "BAD":
             raise RuntimeError("network down")
-        return 123.45 if ticker == "AAPL" else None
+        return Quote(123.45, "USD") if ticker == "AAPL" else None
 
     monkeypatch.setattr(PriceFetcher, "_fetch_price", staticmethod(fake_fetch))
 
@@ -121,13 +225,11 @@ def test_price_fetcher_emits_prices_and_flags_failures(qapp, monkeypatch):
     _run_to_finish(fetcher)
 
     # A real value, a legit no-data None (ok), and an errored ticker (None + flagged).
-    assert prices_out == {"AAPL": 123.45, "DELISTED": None, "BAD": None}
+    assert prices_out == {"AAPL": Quote(123.45, "USD"), "DELISTED": None, "BAD": None}
     assert partials == ["BAD"]
 
 
 def test_tip_fetcher_emits_and_marks_failures(qapp, monkeypatch):
-    import types
-
     import yfinance
 
     monkeypatch.setattr(prices, "_make_session", lambda: object())
@@ -154,11 +256,41 @@ def test_tip_fetcher_emits_and_marks_failures(qapp, monkeypatch):
     fetcher.partial_error.connect(partials.extend)
     _run_to_finish(fetcher)
 
-    assert tips_out["AAPL"] == {"action": "Buy", "target": 200.0, "count": 7}
-    assert tips_out["NOCOVER"] == {"action": None, "target": None, "count": None}
-    # An errored ticker is blanked AND named in the partial-failure list.
-    assert tips_out["BAD"] == {"action": None, "target": None, "count": None}
+    assert tips_out["AAPL"] == {"action": "Buy", "target": 200.0, "count": 7, "currency": "USD"}
+    assert tips_out["NOCOVER"] == {"action": None, "target": None, "count": None, "currency": "USD"}
+    # An errored ticker is named in the partial-failure list and left out of the
+    # result, so nothing downstream can write its blanks over stored data.
+    assert "BAD" not in tips_out
     assert partials == ["BAD"]
+
+
+def test_tip_fetcher_only_looks_up_a_currency_for_foreign_listings(qapp, monkeypatch):
+    import yfinance
+
+    looked_up: list = []
+
+    class _Ticker:
+        def __init__(self, symbol, session=None):
+            self.ticker = symbol
+
+        @property
+        def fast_info(self):
+            looked_up.append(self.ticker)
+            return types.SimpleNamespace(currency="GBp")
+
+    monkeypatch.setattr(prices, "_make_session", lambda: object())
+    monkeypatch.setattr(yfinance, "Ticker", _Ticker)
+    monkeypatch.setattr(TipFetcher, "_fetch_one", staticmethod(
+        lambda t: (False, {"action": "Buy", "target": 200.0, "count": 7})))
+
+    fetcher = TipFetcher(["AAPL", "BRK.B", "VOD.L"])
+    tips_out: dict = {}
+    fetcher.tips_ready.connect(tips_out.update)
+    _run_to_finish(fetcher)
+
+    assert looked_up == ["VOD.L"]  # an extra network request, so not for the others
+    assert {t: d["currency"] for t, d in tips_out.items()} == {
+        "AAPL": "USD", "BRK.B": "USD", "VOD.L": "GBp"}
 
 
 def test_cancelled_before_start_emits_no_results(qapp, monkeypatch):
@@ -197,6 +329,40 @@ def test_stop_fetcher_cancels_a_running_fetch(qapp, monkeypatch):
 
     assert fetcher.isFinished()
     assert len(started) < 200  # stopped well before processing every ticker
+
+
+def test_cancel_fetcher_returns_without_waiting(qapp, monkeypatch):
+    monkeypatch.setattr(prices, "_make_session", lambda: object())
+    started: list = []
+
+    def slow_fetch(yf, ticker, session):
+        started.append(ticker)
+        time.sleep(0.3)
+        return None
+
+    monkeypatch.setattr(PriceFetcher, "_fetch_price", staticmethod(slow_fetch))
+    fetchers = [PriceFetcher(["A", "B"]), PriceFetcher(["C", "D"])]
+    for fetcher in fetchers:
+        fetcher.start()
+    deadline = time.monotonic() + 10
+    while len(started) < 2 and time.monotonic() < deadline:
+        time.sleep(0.001)
+
+    for fetcher in fetchers:
+        cancel_fetcher(fetcher)
+    # Neither has unwound yet: cancelling only sets the flag.
+    assert all(f.isRunning() for f in fetchers)
+    for fetcher in fetchers:
+        stop_fetcher(fetcher)
+
+    assert all(f.isFinished() for f in fetchers)
+    # Each stopped after its in-flight ticker. Cancelled one at a time, the
+    # second fetcher would have gone on to "D" while the first unwound.
+    assert sorted(started) == ["A", "C"]
+
+
+def test_cancel_fetcher_safe_on_none():
+    cancel_fetcher(None)  # must not raise
 
 
 def test_stop_fetcher_safe_on_none_and_not_running(qapp):

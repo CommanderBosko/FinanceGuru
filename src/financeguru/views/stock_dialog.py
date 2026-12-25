@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
 )
 
 from financeguru.models.stock import Stock
-from financeguru.money import cents, to_decimal
+from financeguru.money import MAX_AMOUNT, cents, to_decimal
 from financeguru.validators import normalize_ticker
 
 
@@ -30,7 +30,7 @@ class StockDialog(QDialog):
 
         self._price = QDoubleSpinBox()
         self._price.setPrefix("$")
-        self._price.setRange(0.01, 999_999.99)
+        self._price.setRange(0.01, MAX_AMOUNT)
         self._price.setDecimals(2)
         self._price.setValue(float(stock.purchase_price) if stock else 0.0)
         form.addRow("Purchase Price", self._price)
@@ -41,7 +41,10 @@ class StockDialog(QDialog):
         self._date.setDisplayFormat("yyyy-MM-dd")
         form.addRow("Purchase Date", self._date)
 
-        self._notes = QTextEdit(stock.notes or "" if stock else "")
+        self._notes = QTextEdit()
+        # Not QTextEdit(text): that parses the notes as HTML, dropping line
+        # breaks and anything in angle brackets on the next save.
+        self._notes.setPlainText(stock.notes or "" if stock else "")
         self._notes.setFixedHeight(64)
         form.addRow("Notes", self._notes)
 

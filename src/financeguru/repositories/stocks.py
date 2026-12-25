@@ -22,11 +22,22 @@ def add(stock: Stock) -> int | None:
 
 
 def update(stock: Stock) -> None:
+    """Update a position's own fields.
+
+    The stored market price survives unless the ticker itself changes: it belongs
+    to the old symbol, and keeping it would value the new one at that price in
+    every net-worth snapshot until the next successful refresh.
+    """
     with get_connection() as conn:
+        # Right-hand sides see the row as it was, so `ticker` is still the old one.
         conn.execute(
-            "UPDATE stocks SET ticker=?, shares=?, purchase_price=?, purchase_date=?, notes=?"
+            "UPDATE stocks SET"
+            " last_price=CASE WHEN UPPER(ticker)=UPPER(?) THEN last_price END,"
+            " last_price_date=CASE WHEN UPPER(ticker)=UPPER(?) THEN last_price_date END,"
+            " ticker=?, shares=?, purchase_price=?, purchase_date=?, notes=?"
             " WHERE id=?",
-            (stock.ticker, stock.shares, stock.purchase_price, stock.purchase_date, stock.notes, stock.id),
+            (stock.ticker, stock.ticker,
+             stock.ticker, stock.shares, stock.purchase_price, stock.purchase_date, stock.notes, stock.id),
         )
 
 
@@ -46,6 +57,19 @@ def set_last_prices(prices: dict[str, Decimal], fetched_date: str) -> None:
         conn.executemany(
             "UPDATE stocks SET last_price=?, last_price_date=? WHERE ticker=?",
             [(price, fetched_date, ticker) for ticker, price in prices.items()],
+        )
+
+
+def clear_last_prices(tickers: list[str]) -> None:
+    """Forget the stored price of every position with one of these tickers.
+
+    For quotes that can't be converted to dollars: anything stored for them is
+    either stale or a foreign figure saved before conversion existed.
+    """
+    with get_connection() as conn:
+        conn.executemany(
+            "UPDATE stocks SET last_price=NULL, last_price_date=NULL WHERE ticker=?",
+            [(ticker,) for ticker in tickers],
         )
 
 

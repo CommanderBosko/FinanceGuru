@@ -1,4 +1,5 @@
-from datetime import date
+from dataclasses import replace
+from datetime import date, datetime, timezone
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -8,8 +9,8 @@ from PySide6.QtWidgets import (
 )
 
 from financeguru.models.stock_tip import StockTip
-from financeguru.money import cents
-from financeguru.prices import TipFetcher, stop_fetcher
+from financeguru.money import MAX_AMOUNT, cents
+from financeguru.prices import TipFetcher, load_rates, no_rate_reason, stop_fetcher, to_usd
 from financeguru.validators import normalize_ticker
 from financeguru.views._table import money
 
@@ -21,6 +22,8 @@ class StockTipDialog(QDialog):
         super().__init__(parent)
         self._tip = tip
         self._fetcher: TipFetcher | None = None
+        # The analyst_* fields from a fetch made in this dialog, else None.
+        self._analyst: dict | None = None
         self.setWindowTitle("Edit Tip" if tip else "Add Tip")
         self.setMinimumWidth(400)
 
@@ -35,7 +38,7 @@ class StockTipDialog(QDialog):
         form.addRow("Your Action:", self._action)
 
         self._target = QDoubleSpinBox()
-        self._target.setRange(0, 999_999)
+        self._target.setRange(0, MAX_AMOUNT)
         self._target.setDecimals(2)
         self._target.setPrefix("$")
         self._target.setSpecialValueText("—")
@@ -53,6 +56,7 @@ class StockTipDialog(QDialog):
         self._fetch_btn = QPushButton("Fetch Analyst Data")
         self._fetch_status = QLabel()
         self._fetch_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._fetch_status.setWordWrap(True)
         form.addRow(self._fetch_btn, self._fetch_status)
 
         buttons = QDialogButtonBox(
@@ -66,7 +70,7 @@ class StockTipDialog(QDialog):
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
         self._fetch_btn.clicked.connect(self._on_fetch)
-        self._ticker.textChanged.connect(lambda _: self._fetch_status.setText(""))
+        self._ticker.textChanged.connect(self._on_ticker_changed)
 
         if tip:
             self._ticker.setText(tip.ticker)
@@ -77,6 +81,11 @@ class StockTipDialog(QDialog):
             self._confidence.setValue(tip.confidence)
             self._notes.setPlainText(tip.notes or "")
             self._ticker.setReadOnly(True)
+
+    def _on_ticker_changed(self) -> None:
+        # Whatever was fetched belongs to the previous symbol.
+        self._analyst = None
+        self._fetch_status.setText("")
 
     def _on_fetch(self) -> None:
         ticker = normalize_ticker(self._ticker.text())
@@ -92,23 +101,37 @@ class StockTipDialog(QDialog):
         self._fetcher = TipFetcher([ticker], self)
         self._fetcher.tips_ready.connect(self._on_fetch_done)
         self._fetcher.fetch_error.connect(self._on_fetch_error)
+        self._fetcher.partial_error.connect(self._on_partial_error)
         self._fetcher.start()
 
     def _on_fetch_done(self, data: dict) -> None:
         self._fetch_btn.setEnabled(True)
         ticker = self._ticker.text().strip().upper()
-        info = data.get(ticker, {})
+        info = data.get(ticker)
+        if info is None:
+            return  # failed (_on_partial_error says so), or the ticker was changed since
         parts = []
-        if info.get("action"):
+        if info["action"]:
             idx = self._action.findText(info["action"])
             if idx >= 0:
                 self._action.setCurrentIndex(idx)
             parts.append(f"consensus: {info['action']}")
-        if info.get("target"):
-            self._target.setValue(info["target"])
-            parts.append(f"target: {money(info['target'])}")
-        if info.get("count"):
+        target = info["target"]
+        if target is not None:
+            target = to_usd(target, info["currency"], load_rates())
+            if target is None:
+                parts.append(f"no target: {no_rate_reason(info['currency'])}")
+            else:
+                self._target.setValue(float(target))
+                parts.append(f"target: {money(target)}")
+        if info["count"]:
             parts.append(f"{info['count']} analysts")
+        self._analyst = {
+            "analyst_action": info["action"],
+            "analyst_target": target,
+            "analyst_count": info["count"],
+            "analyst_updated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        }
         self._fetch_status.setText(", ".join(parts) if parts else "No analyst data found.")
 
     def done(self, result: int) -> None:
@@ -122,6 +145,12 @@ class StockTipDialog(QDialog):
         self._fetch_btn.setEnabled(True)
         self._fetch_status.setText(f"Error: {message[:60]}")
 
+    def _on_partial_error(self, tickers: list) -> None:
+        self._fetch_btn.setEnabled(True)
+        self._fetch_status.setText(
+            f"Could not fetch {', '.join(tickers)}. Check the symbol or try again shortly."
+        )
+
     def _on_accept(self) -> None:
         if normalize_ticker(self._ticker.text()) is None:
             self._fetch_status.setText("Enter a valid ticker (letters, digits, '.', '-').")
@@ -129,9 +158,13 @@ class StockTipDialog(QDialog):
             return
         self.accept()
 
+    def analyst_fetched(self) -> bool:
+        """Whether tip()'s analyst_* fields come from a fetch made in this dialog."""
+        return self._analyst is not None
+
     def tip(self) -> StockTip:
         target = cents(self._target.value()) or None
-        return StockTip(
+        tip = StockTip(
             id=self._tip.id if self._tip else 0,
             ticker=self._ticker.text().strip().upper(),
             action=self._action.currentText(),
@@ -144,3 +177,4 @@ class StockTipDialog(QDialog):
             analyst_count=self._tip.analyst_count if self._tip else None,
             analyst_updated=self._tip.analyst_updated if self._tip else None,
         )
+        return replace(tip, **self._analyst) if self._analyst is not None else tip
