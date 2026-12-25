@@ -59,6 +59,7 @@ Usually fully described in the user's request rather than named as flags, but co
 
 ## Gotchas
 
+- **Changing what stored data means, or adding a one-time fixup?** Read `references/gotchas.md` first: old rows may need converting even when no column changes.
 - **Migrations run on every launch** — non-idempotent ones corrupt or duplicate on the second start. This is the most common mistake.
 - **Order is load-bearing**: data fixups before seeding loops, always.
 - **Don't add seeded tables to `_CORE_TABLES`** — it makes `restore_database()` reject valid older backups.
