@@ -32,6 +32,18 @@ _WINDOW = 12
 _TREND_COLOR = QColor("#2d7dd2")
 
 
+def _ordered_categories(present: set[str]) -> list[str]:
+    """The categories in ``present``, in the order both spending charts use.
+
+    The managed list first, then any leftovers — a category since deleted from
+    it still has spending on old records, and dropping that would understate
+    those months. Leftovers are sorted by name because Qt colours series by
+    position: an order taken from the data would recolour them as records change.
+    """
+    managed = category_repo.names()
+    return [c for c in managed if c in present] + sorted(present.difference(managed))
+
+
 class ChartsView(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -117,7 +129,7 @@ class ChartsView(QWidget):
         otherwise stay anchored to whatever "today" was at the last refresh).
         Used by MainWindow to build the global month selector's entries.
         """
-        return [(entry["year"], entry["month"]) for entry in reporting.monthly_spending(_WINDOW)]
+        return reporting.months_ending_now(_WINDOW)
 
     def select_month(self, year: int, month: int) -> None:
         """Programmatically select `(year, month)` as the pie chart's month.
@@ -147,10 +159,12 @@ class ChartsView(QWidget):
 
         chart.setTitle("Monthly spending — By category")
         series = QStackedBarSeries()
-        for cat in category_repo.names():
+        # Categories with no activity in the window are skipped (legend noise).
+        active = {
+            cat for entry in self._months for cat, amount in entry["by_category"].items() if amount
+        }
+        for cat in _ordered_categories(active):
             values = [entry["by_category"].get(cat, 0.0) for entry in self._months]
-            if not any(values):
-                continue  # skip categories with no activity to avoid legend noise
             bar_set = QBarSet(cat)
             for v in values:
                 bar_set.append(v)
@@ -262,12 +276,7 @@ class ChartsView(QWidget):
         breakdown = reporting.category_breakdown(year, month)
 
         series = QPieSeries()
-        # Iterate the category list for a stable slice order; fall back to any
-        # extras (e.g. a category since deleted but still on old records).
-        category_names = category_repo.names()
-        ordered = [c for c in category_names if c in breakdown]
-        ordered += [c for c in breakdown if c not in category_names]
-        for cat in ordered:
+        for cat in _ordered_categories(set(breakdown)):
             amt = breakdown[cat]
             if amt <= 0:
                 continue

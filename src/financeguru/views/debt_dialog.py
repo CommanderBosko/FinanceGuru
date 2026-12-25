@@ -4,7 +4,7 @@ from PySide6.QtWidgets import (
 )
 
 from financeguru.models.debt import Debt
-from financeguru.money import cents
+from financeguru.money import MAX_AMOUNT, cents
 
 
 class DebtDialog(QDialog):
@@ -21,7 +21,7 @@ class DebtDialog(QDialog):
         form.addRow("Name:", self._name)
 
         self._balance = QDoubleSpinBox()
-        self._balance.setRange(0.01, 9_999_999)
+        self._balance.setRange(0.01, MAX_AMOUNT)
         self._balance.setDecimals(2)
         self._balance.setPrefix("$")
         form.addRow("Current Balance:", self._balance)
@@ -33,7 +33,7 @@ class DebtDialog(QDialog):
         form.addRow("APR:", self._rate)
 
         self._minimum = QDoubleSpinBox()
-        self._minimum.setRange(0, 99_999)
+        self._minimum.setRange(0, MAX_AMOUNT)
         self._minimum.setDecimals(2)
         self._minimum.setPrefix("$")
         form.addRow("Minimum Payment:", self._minimum)
